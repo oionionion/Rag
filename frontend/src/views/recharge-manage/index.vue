@@ -137,7 +137,7 @@ function buildPackageDesc() {
   const embeddingTokenWan = model.value.embeddingTokenWan ?? 0;
 
   if (price >= 49.9 || llmTokenWan >= 1000 || embeddingTokenWan >= 500) {
-    return '适合高频问答、团队共享资料和较大规模知识库场景。';
+    return '适合高频资料检索与问答，以及较大规模的个人知识库。';
   }
 
   if (price >= 19.9 || llmTokenWan >= 500 || embeddingTokenWan >= 200) {

@@ -16,11 +16,11 @@ withDefaults(defineProps<Props>(), {
 </script>
 
 <template>
-  <RouterLink to="/" class="brand-lockup" aria-label="DocPilot 首页">
+  <RouterLink to="/" class="brand-lockup" aria-label="DocMind 首页">
     <SystemLogo class="brand-icon" />
     <div v-show="showTitle" class="brand-copy">
       <h2>{{ $t('system.title') }}</h2>
-      <span>团队知识库助手</span>
+      <span>个人知识库助手</span>
     </div>
   </RouterLink>
 </template>

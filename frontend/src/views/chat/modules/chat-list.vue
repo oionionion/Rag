@@ -80,8 +80,8 @@ onMounted(() => {
 const showEmpty = computed(() => !loading.value && !loadFailed.value && list.value.length === 0);
 const prompts = [
   { title: '查找项目方案', question: '资料中记录了哪些技术方案？请列出出处。', icon: '方案' },
-  { title: '梳理交接事项', question: '请根据交接文档，整理已完成事项和待办问题。', icon: '交接' },
-  { title: '定位操作说明', question: '请查找操作手册中的相关步骤，并标注原文位置。', icon: '手册' }
+  { title: '回顾学习笔记', question: '请根据已上传的学习笔记，整理关键概念并标注出处。', icon: '笔记' },
+  { title: '查证论文结论', question: '请根据已导入的论文，整理研究方法与局限，并标注原文位置。', icon: '论文' }
 ];
 function usePrompt(question: string) {
   chatStore.input.message = question;
@@ -110,12 +110,12 @@ function usePrompt(question: string) {
       </div>
       <div v-if="showEmpty" class="chat-welcome">
         <div class="welcome-logo"><SystemLogo /></div>
-        <p class="welcome-kicker">DocPilot · 团队知识库助手</p>
-        <h1>让团队文档，回答你的问题。</h1>
+        <p class="welcome-kicker">DocMind · 个人知识库助手</p>
+        <h1>让积累的资料，回答你的问题。</h1>
         <p class="welcome-description">
-          从历史方案到操作手册，在可见资料中查找线索。
+          从项目方案、学习笔记到已读论文，在已导入的资料中查找线索。
           <br class="welcome-break" />
-          每一次回答，都可以带着出处继续核对。
+          结合引用回查原文，核对答案的依据。
         </p>
         <div class="prompt-grid">
           <button v-for="prompt in prompts" :key="prompt.title" class="prompt-card" @click="usePrompt(prompt.question)">
@@ -127,7 +127,7 @@ function usePrompt(question: string) {
         </div>
         <RouterLink to="/knowledge-base" class="welcome-document-link">
           <icon-material-symbols:folder-open-outline-rounded />
-          管理团队文档
+          管理我的资料
           <icon-material-symbols:arrow-forward-rounded />
         </RouterLink>
       </div>

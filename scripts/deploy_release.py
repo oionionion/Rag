@@ -14,7 +14,7 @@ import time
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
-JAR = 'SmartPAI-0.0.1-SNAPSHOT.jar'
+JAR = 'docmind-0.0.1-SNAPSHOT.jar'
 WORKER = ROOT / 'scripts/deploy_remote.py'
 
 

@@ -124,7 +124,7 @@ function onUpdate(option: unknown) {
   <NModal
     v-model:show="visible"
     preset="dialog"
-    title="上传团队文档"
+    title="上传知识库文档"
     :show-icon="false"
     :mask-closable="!loading"
     :closable="!loading"

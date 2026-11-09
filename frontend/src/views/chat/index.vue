@@ -48,7 +48,7 @@ watch(
         <header class="chat-workspace-header" :class="{ 'chat-workspace-header--collapsed': sidebarCollapsed }">
           <div>
             <h2>知识问答</h2>
-            <p>基于团队资料，查找有出处的答案</p>
+            <p>基于项目、笔记与论文，查找有出处的答案</p>
           </div>
           <span class="chat-connection" :class="{ 'chat-connection--ready': chatStore.connectionStatus === 'OPEN' }">
             <i />

@@ -58,7 +58,13 @@ watch(visible, reset);
 </script>
 
 <template>
-  <NModal v-model:show="visible" preset="dialog" title="检索团队文档" :show-icon="false" class="document-search-modal">
+  <NModal
+    v-model:show="visible"
+    preset="dialog"
+    title="检索知识库文档"
+    :show-icon="false"
+    class="document-search-modal"
+  >
     <p class="text-muted mb-5 mt-3 text-13px">输入问题、术语或关键词，在你有权访问的文档中查找相关内容。</p>
     <form class="document-search-form" @submit.prevent="search">
       <NInput

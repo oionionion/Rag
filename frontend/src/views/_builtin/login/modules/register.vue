@@ -104,16 +104,16 @@ watch(
   <div class="register-layout">
     <aside class="invite-side-panel">
       <div class="invite-side-header">
-        <div class="invite-side-kicker">团队邀请</div>
-        <div class="invite-side-title">一起把资料变成可查找的知识。</div>
+        <div class="invite-side-kicker">账号邀请</div>
+        <div class="invite-side-title">把自己的资料变成可查找的知识。</div>
         <div class="invite-side-desc">
-          请向团队管理员获取有效邀请码。加入后，你可以在授权范围内查找文档、提问并核对原文。
+          请向管理员获取有效邀请码。注册后，你可以在授权范围内整理资料、提问并核对原文。
         </div>
       </div>
       <div class="invite-side-steps">
         <div class="invite-step-row">
           <span class="invite-channel-step">1</span>
-          <span>获取团队管理员发出的邀请</span>
+          <span>获取管理员发出的邀请</span>
         </div>
         <div class="invite-step-row">
           <span class="invite-channel-step">2</span>
@@ -121,7 +121,7 @@ watch(
         </div>
         <div class="invite-step-row">
           <span class="invite-channel-step">3</span>
-          <span>登录 DocPilot，开始使用团队资料</span>
+          <span>登录 DocMind，开始整理与查找资料</span>
         </div>
       </div>
     </aside>
@@ -189,7 +189,7 @@ watch(
         </NButton>
       </NSpace>
 
-      <p class="text-muted text-center text-12px leading-6">仅加入你被授权访问的团队空间，妥善保管账号信息。</p>
+      <p class="text-muted text-center text-12px leading-6">仅访问你被授权使用的资料，妥善保管账号信息。</p>
     </NForm>
   </div>
 </template>

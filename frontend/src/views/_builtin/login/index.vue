@@ -57,19 +57,21 @@ const isRegisterModule = computed(() => (props.module || 'pwd-login') === 'regis
       <section v-if="!isRegisterModule" class="login-story">
         <div class="story-brand">
           <SystemLogo />
-          <span>DocPilot</span>
+          <span>DocMind</span>
         </div>
-        <div class="story-kicker">团队知识库助手</div>
+        <div class="story-kicker">个人知识库助手</div>
         <h1>
           文档有归处，
           <br />
           知识有来路。
         </h1>
-        <p class="story-description">把分散的团队资料汇聚起来。查找历史方案、理解项目背景，让每次交接都有据可循。</p>
+        <p class="story-description">
+          整理项目资料、学习笔记与已读论文。回忆技术方案、查证论文结论，让每次回顾和交接都有据可循。
+        </p>
         <div class="story-document" aria-hidden="true">
           <div class="document-heading">
             <icon-material-symbols:folder-open-outline-rounded />
-            <span>团队知识，触手可及</span>
+            <span>个人知识，有据可查</span>
           </div>
           <div class="document-row">
             <span class="document-dot" />
@@ -78,7 +80,7 @@ const isRegisterModule = computed(() => (props.module || 'pwd-login') === 'regis
           </div>
           <div class="document-row">
             <span class="document-dot" />
-            操作手册与问题记录
+            学习笔记与已读论文
             <span>随时查找</span>
           </div>
           <div class="document-answer">
@@ -105,9 +107,11 @@ const isRegisterModule = computed(() => (props.module || 'pwd-login') === 'regis
             <SystemLogo />
             <span>{{ $t('system.title') }}</span>
           </header>
-          <h2>{{ isRegisterModule ? '加入团队工作空间' : '登录你的工作空间' }}</h2>
+          <h2>{{ isRegisterModule ? '创建知识库账号' : '登录你的个人知识库' }}</h2>
           <p class="login-subtitle">
-            {{ isRegisterModule ? '使用邀请码创建账号，开始查找团队资料。' : '欢迎回来，继续探索团队文档中的答案。' }}
+            {{
+              isRegisterModule ? '使用邀请码创建账号，查找获授权的资料。' : '欢迎回来，从项目、笔记与论文中找回答案。'
+            }}
           </p>
           <main>
             <Transition :name="themeStore.page.animateMode" mode="out-in" appear>
@@ -117,7 +121,7 @@ const isRegisterModule = computed(() => (props.module || 'pwd-login') === 'regis
         </div>
       </NCard>
     </div>
-    <footer class="login-footer">DocPilot — 团队知识库助手</footer>
+    <footer class="login-footer">DocMind — 个人知识库助手</footer>
   </div>
 </template>
 

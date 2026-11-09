@@ -1,6 +1,6 @@
-# DocPilot 发布
+# DocMind 发布
 
-展示名称使用DocPilot；以下JAR名、存储目录与部署配置键保留已有兼容性。公开品牌调整不代表已经部署，本轮不执行远程发布。
+展示名称使用 DocMind，JAR 改为 `docmind-0.0.1-SNAPSHOT.jar`；既有存储目录与部署配置键保留兼容性。公开品牌调整不代表已经部署，本轮不执行远程发布。
 
 入口：`bash scripts/deploy-release.sh <action>`。默认 `DRY_RUN=1`，仅输出计划；不连接服务器，不写文件。
 
@@ -17,7 +17,7 @@
 示例（必须先检查目标构建）：
 
 ```bash
-export RELEASE_ID=20261025-docpilot-01
+export RELEASE_ID=20261109-docmind-01
 DRY_RUN=1 bash scripts/deploy-release.sh all
 DRY_RUN=0 bash scripts/deploy-release.sh prepare
 DRY_RUN=0 bash scripts/deploy-release.sh publish
@@ -27,7 +27,7 @@ DRY_RUN=0 bash scripts/deploy-release.sh publish
 
 - `manifest.json`：提交与构建产物哈希。产物必须由该提交构建，发布器不把 Git HEAD 当作构建来源的独立证明。
 - `backup/database.sql.gz`：一致性导出；检查 mysqldump 退出码、完整 gzip 和 SQL 完成标记。不等同于做过恢复演练。
-- `backup/SmartPAI-0.0.1-SNAPSHOT.jar` / `backup/dist.tar.gz`：旧产物备份。
+- `backup/docmind-0.0.1-SNAPSHOT.jar` / `backup/dist.tar.gz`：旧产物备份。
 - `before.json`：旧产物哈希、原 JVM 命令和线上 .env 哈希（不保存配置明文）。
 - `state.json` / `deployment.log` / `startup.log`：发布状态和受限日志。
 
@@ -36,3 +36,7 @@ DRY_RUN=0 bash scripts/deploy-release.sh publish
 切换和验收由独立远程进程负责，本地终端关闭后仍继续执行；出现切换/验收异常时自动回滚。断电、系统 OOM 或 worker 被强杀等无法被捕获的故障，需用同一 RELEASE_ID 检查状态并手动回滚。本轮品牌与界面改造不涉及数据库结构变更；其他版本如需升级数据库，应保持旧代码兼容并保留备份。
 
 验证脚本：`python3 -m unittest discover -s scripts/tests -v`。
+
+## 从旧 JAR 名迁移
+
+本次只更新代码与构建名，不自动部署或重命名远端产物。已有部署若仍引用 `SmartPAI-0.0.1-SNAPSHOT.jar`，请先在维护窗口备份旧产物、更新服务启动命令和发布目录中的 JAR 名，再使用新版发布脚本；不要在旧进程仍运行时直接覆盖或删除其 JAR。数据库、索引、对象存储路径和凭据不随品牌迁移。

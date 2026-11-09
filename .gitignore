@@ -90,3 +90,10 @@ __pycache__/
 
 # Shared frontend settings; secrets belong in ignored *.local files
 !/frontend/.env
+
+# Local-only original setup resources after project relocation
+/.local-setup/
+
+# Browser test artifacts may contain private local data
+/frontend/test-results/
+/frontend/playwright-report/

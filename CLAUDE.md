@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-DocPilot — 团队知识库助手 is a team document search and intelligent Q&A application based on PaiSmart. Public UI uses DocPilot; upstream attribution and internal identifiers remain intact. It supports document management, permission-aware retrieval, answers and source references using Spring Boot, Vue 3 and Elasticsearch.
+DocMind, based on PaiSmart, is currently positioned as a personal knowledge base for authorized historical project documents, study notes, and already-read papers with notes. The owner uses it to recall content, locate sources, and prepare handovers; group-project materials do not imply a shared team deployment. See `docs/product-positioning.md` (2026-11-01). UI branding is DocMind — 个人知识库助手 (aligned with the resume on 2026-11-09); the frontend package is `docmind`, and the JAR is `docmind-0.0.1-SNAPSHOT.jar`. Upstream attribution and internal persistence identifiers remain intact. Do not change runtime configuration or infer deployment hardware from this product scope. The implementation retains document management, permission-aware retrieval, answers and source references using Spring Boot, Vue 3 and Elasticsearch.
 
 ## Development Environment Setup
 
@@ -27,7 +27,7 @@ bash status-local.sh
 bash start-local.sh
 ```
 
-Open `http://localhost:9527`. These wrappers require `/mnt/e/dev/PaiSmart/paismart.py`; they do not install a fresh environment. See [local setup](本地运行说明.md) and [configuration](docs/CONFIGURATION.md) for manual startup. `docs/docker-compose.yaml` is a legacy infrastructure template, not a complete app deployment.
+Open `http://localhost:9527`. These wrappers require `/mnt/e/dev/PaiSmart/docmind.py`; they do not install a fresh environment. See [local setup](本地运行说明.md) and [configuration](docs/CONFIGURATION.md) for manual startup. `docs/docker-compose.yaml` is a legacy infrastructure template, not a complete app deployment.
 
 ## Common Development Commands
 

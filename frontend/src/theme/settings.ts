@@ -22,7 +22,7 @@ export const themeSettings: App.Theme.ThemeSetting = {
     mixChildMenuWidth: 200
   },
   footer: { visible: true, fixed: false, height: 36, right: true },
-  watermark: { visible: false, text: 'DocPilot' },
+  watermark: { visible: false, text: 'DocMind' },
   tokens: {
     light: {
       colors: {

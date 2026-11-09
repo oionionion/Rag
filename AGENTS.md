@@ -1,10 +1,10 @@
 # AGENTS.md
 
-This file is the agent-facing working agreement for DocPilot (the existing `PaiSmart` repository).
+This file is the agent-facing working agreement for DocMind (the existing `PaiSmart` repository).
 
 ## Purpose
 
-DocPilot — 团队知识库助手 is a team document search and question-answering application built on the PaiSmart RAG workflow:
+DocMind (based on PaiSmart) is currently positioned as a personal knowledge base for authorized past project materials, study notes, and already-read papers with notes. It helps the owner recall content, find source documents, and prepare handovers. Group-project materials are a source of knowledge, not evidence of a shared group deployment. See `docs/product-positioning.md` (updated 2026-11-01). The existing RAG workflow uses:
 
 - Spring Boot backend
 - Vue 3 + TypeScript frontend
@@ -18,9 +18,9 @@ Use this file as the first repo-local reference before making changes.
 
 ## Product identity and compatibility
 
-- Public UI and current product docs use **DocPilot — 团队知识库助手**.
+- UI branding is **DocMind — 个人知识库助手**, aligned with `docs/resume.md` on 2026-11-09. The frontend package is `docmind`; the JAR is `docmind-0.0.1-SNAPSHOT.jar`. Preserve internal persistence identifiers. Do not infer deployment hardware from personal usage or inspect local configuration unless the task requires it.
 - Preserve upstream author/license information and historical documents under `docs/history/`.
-- Keep Java packages, class names, database/schema names, API paths, environment keys, storage/cache prefixes, and existing deployment directories compatible.
+- Keep Java packages, class names, database/schema names, API paths, environment keys, storage/cache prefixes, and existing deployment data directories compatible. The project directory itself is now `DocMind`.
 - Current local setup is documented in `本地运行说明.md`: isolated tools/services live under `/mnt/e/dev/PaiSmart`. Its launcher runs the packaged JAR, whereas an IDE-launched process may use hot reload. Inspect the actual runtime before deciding to compile or restart.
 - UI verification must separate real backend responses from explicitly simulated browser states, and must not invoke paid models without authorization.
 

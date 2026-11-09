@@ -566,16 +566,16 @@ async function onBeforeUpload(
   <div class="workspace-page min-h-500px flex-col-stretch gap-16px overflow-hidden lt-sm:overflow-auto">
     <header class="workspace-heading">
       <div>
-        <p class="workspace-kicker">团队知识空间</p>
+        <p class="workspace-kicker">个人知识空间</p>
         <h1>文档库</h1>
-        <p class="workspace-description">让资料集中保存，让历史方案与交接记录随时可查。</p>
+        <p class="workspace-description">集中整理项目资料、学习笔记与已读论文，让回顾与交接有据可查。</p>
       </div>
       <span class="workspace-scope">
         <icon-material-symbols:shield-outline-rounded />
         仅展示你有权访问的文档
       </span>
     </header>
-    <NCard title="团队文档" :bordered="false" size="small" class="page-section sm:flex-1-hidden">
+    <NCard title="知识库文档" :bordered="false" size="small" class="page-section sm:flex-1-hidden">
       <template #header-extra>
         <TableHeaderOperation v-model:columns="columnChecks" :loading="loading" @add="handleUpload" @refresh="getList">
           <template #prefix>
@@ -612,12 +612,12 @@ async function onBeforeUpload(
         <template #empty>
           <div class="document-empty" aria-live="polite">
             <icon-material-symbols:folder-open-outline-rounded class="text-40px text-primary" />
-            <h3>{{ documentLoadFailed ? '暂时无法获取文档' : '从第一份团队文档开始' }}</h3>
+            <h3>{{ documentLoadFailed ? '暂时无法获取文档' : '从第一份资料开始' }}</h3>
             <p>
               {{
                 documentLoadFailed
                   ? '重新加载列表，或稍后再试。'
-                  : '上传方案、手册或阶段记录，内容处理完成后即可查找和提问。'
+                  : '上传项目资料、学习笔记或已读论文，内容处理完成后即可查找和提问。'
               }}
             </p>
             <NButton v-if="!documentLoadFailed" type="primary" secondary @click="handleUpload">上传文档</NButton>

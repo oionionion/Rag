@@ -1,4 +1,6 @@
-# DocPilot 配置与开发启动
+# DocMind 配置与开发启动
+
+项目目录已整理为 `DocMind`，构建产物为 `docmind-0.0.1-SNAPSHOT.jar`。本机入口 `scripts/run-local.py` 按自身位置定位仓库；`DOCMIND_LOCAL_HOME` 可覆盖已有的隔离工具目录。
 
 ## 配置来源
 

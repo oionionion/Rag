@@ -11,3 +11,5 @@
 "*.md"     eol=lf
 "*.yaml"   eol=lf
 "*.yml"    eol=lf
+
+"*.cmd"    text eol=crlf

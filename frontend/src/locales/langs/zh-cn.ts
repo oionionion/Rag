@@ -1,6 +1,6 @@
 const local: App.I18n.Schema = {
   system: {
-    title: 'DocPilot',
+    title: 'DocMind',
     updateTitle: '系统版本更新通知',
     updateContent: '检测到系统有新版本发布，是否立即刷新页面？',
     updateConfirm: '立即刷新',
@@ -217,7 +217,7 @@ const local: App.I18n.Schema = {
         protocol: '《用户协议》',
         and: '和',
         policy: '《隐私权政策》',
-        inviteCodeTip: '当前工作空间采用邀请码注册。请向团队管理员申请邀请码。'
+        inviteCodeTip: '当前知识库采用邀请码注册。请向管理员申请邀请码。'
       },
       resetPwd: {
         title: '重置密码'

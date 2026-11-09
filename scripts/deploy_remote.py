@@ -19,7 +19,7 @@ import urllib.request
 import urllib.parse
 import zipfile
 
-JAR = 'SmartPAI-0.0.1-SNAPSHOT.jar'
+JAR = 'docmind-0.0.1-SNAPSHOT.jar'
 
 
 def digest(path):

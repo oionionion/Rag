@@ -1,0 +1,154 @@
+{
+  "date": "2026-11-09",
+  "product": "DocMind — 个人知识库助手",
+  "backend": {
+    "stagedTreeTests": {
+      "tests": 335,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "runtimeJar": "docmind-0.0.1-SNAPSHOT.jar",
+    "testProfile": "test",
+    "kafkaListenerAutoStartup": false,
+    "redisCredentialsFromEnvironment": true,
+    "worktreeTests": {
+      "tests": 359,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 1,
+      "containsUncommittedRetrievalEvalChanges": true
+    }
+  },
+  "frontend": {
+    "typecheck": "passed",
+    "productionBuild": "passed",
+    "frozenOfflineLockfile": "passed",
+    "playwright": {
+      "tests": 3,
+      "passed": 3,
+      "skipped": 0
+    },
+    "eslint": {
+      "existingErrors": 9,
+      "introducedErrors": 0,
+      "filesCompared": 21
+    }
+  },
+  "python": {
+    "stagedTreeTests": 15,
+    "worktreeTests": 27,
+    "passed": true
+  },
+  "runtime": {
+    "mysql": true,
+    "redis": true,
+    "minio": true,
+    "elasticsearch": true,
+    "kafka": true,
+    "backend": true,
+    "frontend": true,
+    "windowsHttpStatus": 200,
+    "windowsWslStatusEntry": "passed",
+    "wrapperFromAnotherWorkingDirectory": "passed"
+  },
+  "browser": {
+    "date": "2026-11-09",
+    "realBackend": true,
+    "simulatedResponses": false,
+    "modelCalls": false,
+    "screenshotsPrivacy": {
+      "documentRows": "omitted by cropping",
+      "conversationTitles": "masked when present",
+      "upload": "dialog-only screenshot"
+    },
+    "pageErrors": [],
+    "responses": [
+      {
+        "path": "/proxy-default/users/login",
+        "status": 200,
+        "code": 200
+      },
+      {
+        "path": "/proxy-default/users/me",
+        "status": 200,
+        "code": 200
+      },
+      {
+        "path": "/proxy-default/users/me",
+        "status": 200,
+        "code": 200
+      },
+      {
+        "path": "/proxy-default/users/conversation",
+        "status": 200,
+        "code": 200
+      },
+      {
+        "path": "/proxy-default/users/conversations",
+        "status": 200,
+        "code": 200
+      },
+      {
+        "path": "/proxy-default/chat/active-generation",
+        "status": 200,
+        "code": 200
+      },
+      {
+        "path": "/proxy-default/users/conversations/:conversationId/switch",
+        "status": 200,
+        "code": 200
+      },
+      {
+        "path": "/proxy-default/users/conversations",
+        "status": 200,
+        "code": 200
+      },
+      {
+        "path": "/proxy-default/users/conversation",
+        "status": 200,
+        "code": 200
+      },
+      {
+        "path": "/proxy-default/users/conversation",
+        "status": 200,
+        "code": 200
+      },
+      {
+        "path": "/proxy-default/users/conversations",
+        "status": 200,
+        "code": 200
+      },
+      {
+        "path": "/proxy-default/users/conversation",
+        "status": 200,
+        "code": 200
+      },
+      {
+        "path": "/proxy-default/users/me",
+        "status": 200,
+        "code": 200
+      },
+      {
+        "path": "/proxy-default/documents/accessible",
+        "status": 200,
+        "code": 200
+      },
+      {
+        "path": "/proxy-default/users/org-tags",
+        "status": 200,
+        "code": 200
+      },
+      {
+        "path": "/proxy-default/users/me",
+        "status": 200,
+        "code": 200
+      }
+    ]
+  },
+  "limits": [
+    "No paid model, embedding, rerank, document upload, payment or invitation creation was requested during browser verification.",
+    "Existing unrelated retrieval/evaluation worktree changes are excluded from this commit.",
+    "Old empty outer PaiSmart-main directory is locked by the desktop workspace on Windows; the Git repository and all source files are now under DocMind."
+  ]
+}

@@ -95,7 +95,7 @@ async function handleSubmit() {
         {{ $t(loginModuleRecord.register) }}
       </NButton>
 
-      <p class="text-muted text-center text-12px leading-6">请使用团队账号登录，资料可见范围以账号权限为准。</p>
+      <p class="text-muted text-center text-12px leading-6">请使用你的账号登录，资料可见范围以账号权限为准。</p>
     </div>
   </NForm>
 </template>
