@@ -7,6 +7,7 @@ import com.yizhaoqi.smartpai.entity.SearchResult;
 import com.yizhaoqi.smartpai.service.AgentToolRegistry;
 import com.yizhaoqi.smartpai.service.HybridSearchService;
 import com.yizhaoqi.smartpai.service.LlmProviderRouter;
+import com.yizhaoqi.smartpai.service.search.QueryRewriteService;
 import com.yizhaoqi.smartpai.service.search.ParentContextExpander;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -76,26 +77,38 @@ public class RagEvalCaseRunner {
     }
 
     /**
-     * @param retrievalOnly 只跑检索并统计检索指标，不生成、不评委打分：调召回、阈值、关键词查询时用，快且不花大模型 Token
+     * @param retrievalOnly 只跑检索并统计检索指标，不生成、不评委打分；开启 Query Rewrite 时仍会调用改写模型并消耗 Token
      */
     public EvalCaseResult run(EvalCase evalCase, String searchUserId, int topK, HumanReviewSampler sampler,
                               boolean retrievalOnly) {
+        return run(evalCase, searchUserId, topK, sampler, retrievalOnly, null);
+    }
+
+    /** Rewrite can invoke a model even in retrieval-only mode; true only skips answer generation/judging. */
+    public EvalCaseResult run(EvalCase evalCase, String searchUserId, int topK, HumanReviewSampler sampler,
+                              boolean retrievalOnly, Boolean queryRewriteEnabled) {
         long start = System.currentTimeMillis();
+        long retrievalStart = System.nanoTime();
         Draft draft = new Draft(evalCase);
 
         List<SearchResult> results;
         HybridSearchService.SearchTrace trace;
         try {
-            trace = hybridSearchService.searchWithTrace(evalCase.question(), searchUserId, topK);
+            trace = queryRewriteEnabled == null
+                    ? hybridSearchService.searchWithTrace(evalCase.question(), searchUserId, topK)
+                    : hybridSearchService.searchWithTrace(evalCase.question(), searchUserId, topK, queryRewriteEnabled);
+            draft.queryRewrite = trace == null ? null : trace.queryRewrite();
+            draft.retrievalLatencyMs = (System.nanoTime() - retrievalStart) / 1_000_000;
             List<SearchResult> raw = trace == null ? null : trace.results();
             results = raw == null ? List.of() : raw.subList(0, Math.min(raw.size(), topK));
         } catch (Exception e) {
             logger.warn("评测用例检索失败: case={}, error={}", evalCase.id(), e.getMessage());
+            draft.retrievalLatencyMs = (System.nanoTime() - retrievalStart) / 1_000_000;
             draft.error = "检索失败: " + e.getMessage();
             draft.diagnosis = EvalDiagnosis.RETRIEVAL_FAILED;
             return draft.build(sampler.decide(false), System.currentTimeMillis() - start);
         }
-        recordRetrieval(draft, evalCase, results, topK);
+        recordRetrieval(draft, evalCase, results, trace, topK);
         recordStages(draft, evalCase, trace, results, topK);
         if (retrievalOnly) {
             return draft.build(null, System.currentTimeMillis() - start);
@@ -133,15 +146,14 @@ public class RagEvalCaseRunner {
         }
     }
 
-    private void recordRetrieval(Draft draft, EvalCase evalCase, List<SearchResult> results, int topK) {
-        draft.retrievalMode = results.isEmpty() || results.get(0).getRetrievalMode() == null
-                ? "NONE"
-                : results.get(0).getRetrievalMode();
+    private void recordRetrieval(Draft draft, EvalCase evalCase, List<SearchResult> results,
+                                 HybridSearchService.SearchTrace trace, int topK) {
+        draft.retrievalMode = trace != null && trace.mode() != null ? trace.mode()
+                : !results.isEmpty() && results.get(0).getRetrievalMode() != null ? results.get(0).getRetrievalMode() : "NONE";
         List<EvalCaseResult.RetrievedChunk> retrieved = new ArrayList<>(results.size());
         for (int i = 0; i < results.size(); i++) {
             SearchResult r = results.get(i);
-            retrieved.add(new EvalCaseResult.RetrievedChunk(i + 1, r.getFileMd5(), r.getFileName(), r.getChunkId(),
-                    r.getScore(), r.getRawScore(), evalCase.hasExpectedDocs() && RetrievalMetrics.isRelevant(r, evalCase)));
+            retrieved.add(chunkRecord(i + 1, r, evalCase));
         }
         draft.retrieved = retrieved;
         if (!evalCase.hasExpectedDocs()) {
@@ -150,7 +162,7 @@ public class RagEvalCaseRunner {
         int rank = RetrievalMetrics.firstRelevantRank(results, evalCase, topK);
         draft.retrievalHit = rank > 0;
         draft.docHit = RetrievalMetrics.docHit(results, evalCase, topK);
-        draft.firstRelevantRank = rank > 0 ? rank : null;
+        draft.firstRelevantRank = rank;
         draft.reciprocalRank = RetrievalMetrics.reciprocalRank(rank);
         draft.expectedDocCoverage = RetrievalMetrics.expectedDocCoverage(results, evalCase, topK);
     }
@@ -168,8 +180,7 @@ public class RagEvalCaseRunner {
         List<EvalCaseResult.RetrievedChunk> candidateChunks = new ArrayList<>(candidates.size());
         for (int i = 0; i < candidates.size(); i++) {
             SearchResult c = candidates.get(i);
-            candidateChunks.add(new EvalCaseResult.RetrievedChunk(i + 1, c.getFileMd5(), c.getFileName(), c.getChunkId(),
-                    c.getScore(), c.getRawScore(), labeled && RetrievalMetrics.isRelevant(c, evalCase)));
+            candidateChunks.add(chunkRecord(i + 1, c, evalCase));
         }
         Integer relevantInCandidates = null;
         Boolean candidateHit = null;
@@ -195,9 +206,24 @@ public class RagEvalCaseRunner {
         int returned = results.size();
         int relevantReturned = labeled ? RetrievalMetrics.countRelevant(results, evalCase) : 0;
         Double precision = labeled && returned > 0 ? (double) relevantReturned / returned : null;
+        List<EvalCaseResult.RetrievedChunk> diagnosticTop10 = new ArrayList<>();
+        List<SearchResult> diagnostic = trace.top10() == null ? List.of() : trace.top10();
+        for (int i = 0; i < Math.min(10, diagnostic.size()); i++) {
+            diagnosticTop10.add(chunkRecord(i + 1, diagnostic.get(i), evalCase));
+        }
         draft.stages = new EvalCaseResult.Stages(candidateHit, candidates.size(), relevantInCandidates, ndcg,
                 bm25Hit, bm25FirstRank, knnHit, knnFirstRank, trace.thresholdDroppedInTopK(),
-                precision, returned - relevantReturned, returned, candidateChunks);
+                precision, returned - relevantReturned, returned, candidateChunks, diagnosticTop10, trace.knnQuery());
+    }
+
+    private static EvalCaseResult.RetrievedChunk chunkRecord(int rank, SearchResult result, EvalCase evalCase) {
+        String mode = result.getRetrievalMode();
+        String scoreType = mode == null ? "UNKNOWN" : mode.endsWith("_RRF") ? "RRF_NORMALIZED"
+                : mode.equals("TEXT_ONLY") ? "BM25_SATURATED"
+                : mode.equals("BM25") ? "BM25_RAW" : mode.equals("KNN") ? "KNN_RAW" : "RERANK";
+        return new EvalCaseResult.RetrievedChunk(rank, result.getFileMd5(), result.getFileName(), result.getChunkId(),
+                result.getScore(), result.getRawScore(), evalCase.hasExpectedDocs() && RetrievalMetrics.isRelevant(result, evalCase),
+                RetrievalMetrics.matchedEvidence(result, evalCase), result.getTextContent(), scoreType);
     }
 
     /**
@@ -343,6 +369,8 @@ public class RagEvalCaseRunner {
         private EvalDiagnosis diagnosis;
         private String error;
         private EvalCaseResult.Stages stages;
+        private QueryRewriteService.RewriteTrace queryRewrite;
+        private Long retrievalLatencyMs;
 
         private Draft(EvalCase evalCase) {
             this.evalCase = evalCase;
@@ -375,7 +403,9 @@ public class RagEvalCaseRunner {
                     reviewReason,
                     error != null ? error : judgeError,
                     latencyMs,
-                    stages);
+                    stages,
+                    queryRewrite,
+                    retrievalLatencyMs);
         }
     }
 }

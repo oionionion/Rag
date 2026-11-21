@@ -84,13 +84,29 @@ public class RerankClient {
             if (!results.isArray()) {
                 throw new IllegalStateException("rerank 响应缺少 output.results");
             }
-            List<RerankHit> hits = new ArrayList<>(results.size());
+            // top_n 等于候选数，每个候选都应有一个分数。缺少分数时由上层按 RRF 降级。
+            if (results.size() != documentCount) {
+                throw new IllegalStateException("rerank 结果数与候选数不符: expected="
+                        + documentCount + ", actual=" + results.size());
+            }
+            boolean[] seen = new boolean[documentCount];
+            List<RerankHit> hits = new ArrayList<>(documentCount);
             for (JsonNode item : results) {
-                int index = item.path("index").asInt(-1);
-                if (index < 0 || index >= documentCount || !item.has("relevance_score")) {
-                    continue;
+                JsonNode indexNode = item.path("index");
+                if (!indexNode.isIntegralNumber() || !indexNode.canConvertToInt()) {
+                    throw new IllegalStateException("rerank 响应包含无效索引");
                 }
-                hits.add(new RerankHit(index, item.path("relevance_score").asDouble()));
+                int index = indexNode.intValue();
+                if (index < 0 || index >= documentCount || seen[index]) {
+                    throw new IllegalStateException("rerank 响应包含越界或重复索引: " + index);
+                }
+                JsonNode scoreNode = item.path("relevance_score");
+                double score = scoreNode.doubleValue();
+                if (!scoreNode.isNumber() || !Double.isFinite(score) || score < 0 || score > 1) {
+                    throw new IllegalStateException("rerank 响应包含无效分数: index=" + index);
+                }
+                seen[index] = true;
+                hits.add(new RerankHit(index, score));
             }
             hits.sort(Comparator.comparingDouble(RerankHit::score).reversed());
             return List.copyOf(hits);

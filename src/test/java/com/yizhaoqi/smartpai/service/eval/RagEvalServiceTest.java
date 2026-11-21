@@ -92,6 +92,25 @@ class RagEvalServiceTest {
     }
 
     @Test
+    void explicitRewriteRunsRecordSwitchAndStableDatasetIdentityFingerprints() throws Exception {
+        EvalCase evalCase = new EvalCase("own-1", "口语问题", List.of("m1"), List.of(), "ref", List.of("关键原文"));
+        EvalCaseResult result = new EvalCaseResult("own-1", "口语问题", "ref", List.of("m1"), List.of(), List.of("关键原文"),
+                "HYBRID", List.of(), false, false, null, 0d, 0d, null, null, null, null, null,
+                EvalDiagnosis.RETRIEVAL_MISS, false, null, null, 12L);
+        when(caseRunner.run(eq(evalCase), eq("7"), anyInt(), any(), eq(true), eq(false))).thenReturn(result);
+        when(caseRunner.run(eq(evalCase), eq("7"), anyInt(), any(), eq(true), eq(true))).thenReturn(result);
+        String baseline = service.start(List.of(evalCase), "inline", 3, "baseline", "7", "admin", true, false).runId();
+        String treatment = service.start(List.of(evalCase), "inline", 3, "rewrite", "7", "admin", true, true).runId();
+        JsonNode a = service.readReport(baseline).orElseThrow().path("config");
+        JsonNode b = service.readReport(treatment).orElseThrow().path("config");
+        assertFalse(a.path("queryRewriteEnabled").asBoolean());
+        assertTrue(b.path("queryRewriteEnabled").asBoolean());
+        assertEquals(64, a.path("datasetHash").asText().length());
+        assertEquals(a.path("datasetHash"), b.path("datasetHash"));
+        assertEquals(a.path("searchIdentityHash"), b.path("searchIdentityHash"));
+    }
+
+    @Test
     void rejectsInvalidTopK() {
         EvalCase evalCase = new EvalCase("c1", "q", List.of(), List.of(), "ref");
         CustomException error = assertThrows(CustomException.class,

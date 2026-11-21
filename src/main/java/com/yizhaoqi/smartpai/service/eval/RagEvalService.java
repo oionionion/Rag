@@ -6,6 +6,8 @@ import com.yizhaoqi.smartpai.config.ContextualRetrievalProperties;
 import com.yizhaoqi.smartpai.config.HybridSearchProperties;
 import com.yizhaoqi.smartpai.config.ParentContextProperties;
 import com.yizhaoqi.smartpai.config.RagEvalProperties;
+import com.yizhaoqi.smartpai.config.QueryRewriteProperties;
+import com.yizhaoqi.smartpai.service.search.EvalRewriteCache;
 import com.yizhaoqi.smartpai.exception.CustomException;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
@@ -56,6 +58,7 @@ public class RagEvalService {
     private final RagEvalCaseRunner caseRunner;
     private final RagEvalProperties properties;
     private final HybridSearchProperties searchProperties;
+    private final QueryRewriteProperties queryRewriteProperties;
     private final ParentContextProperties parentContextProperties;
     private final ContextualRetrievalProperties contextualProperties;
     private final ObjectMapper objectMapper;
@@ -69,9 +72,10 @@ public class RagEvalService {
                           HybridSearchProperties searchProperties,
                           ParentContextProperties parentContextProperties,
                           ContextualRetrievalProperties contextualProperties,
-                          ObjectMapper objectMapper) {
+                          ObjectMapper objectMapper,
+                          QueryRewriteProperties queryRewriteProperties) {
         this(caseRunner, properties, searchProperties, parentContextProperties, contextualProperties, objectMapper,
-                Executors.newSingleThreadExecutor(r -> new Thread(r, "rag-eval")));
+                Executors.newSingleThreadExecutor(r -> new Thread(r, "rag-eval")), queryRewriteProperties);
     }
 
     RagEvalService(RagEvalCaseRunner caseRunner,
@@ -81,6 +85,15 @@ public class RagEvalService {
                    ContextualRetrievalProperties contextualProperties,
                    ObjectMapper objectMapper,
                    ExecutorService executor) {
+        this(caseRunner, properties, searchProperties, parentContextProperties, contextualProperties, objectMapper,
+                executor, new QueryRewriteProperties());
+    }
+
+    RagEvalService(RagEvalCaseRunner caseRunner, RagEvalProperties properties, HybridSearchProperties searchProperties,
+                   ParentContextProperties parentContextProperties, ContextualRetrievalProperties contextualProperties,
+                   ObjectMapper objectMapper, ExecutorService executor,
+                   QueryRewriteProperties queryRewriteProperties) {
+        this.queryRewriteProperties = queryRewriteProperties;
         this.caseRunner = caseRunner;
         this.properties = properties;
         this.searchProperties = searchProperties;
@@ -163,6 +176,18 @@ public class RagEvalService {
      */
     public synchronized RunStatus start(List<EvalCase> cases, String datasetSource, Integer topK, String label,
                                         String searchUserId, String operator, boolean retrievalOnly) {
+        return start(cases, datasetSource, topK, label, searchUserId, operator, retrievalOnly, null);
+    }
+
+    public synchronized RunStatus start(List<EvalCase> cases, String datasetSource, Integer topK, String label,
+                                        String searchUserId, String operator, boolean retrievalOnly,
+                                        Boolean queryRewriteEnabled) {
+        return start(cases, datasetSource, topK, label, searchUserId, operator, retrievalOnly, queryRewriteEnabled, null);
+    }
+
+    public synchronized RunStatus start(List<EvalCase> cases, String datasetSource, Integer topK, String label,
+                                        String searchUserId, String operator, boolean retrievalOnly,
+                                        Boolean queryRewriteEnabled, EvalRewriteCache.Options rewriteCache) {
         RunProgress running = latest;
         if (running != null && running.state == RunState.RUNNING) {
             throw new CustomException("已有评测任务在运行: " + running.runId, HttpStatus.CONFLICT);
@@ -178,6 +203,16 @@ public class RagEvalService {
         String runId = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         RunProgress progress = new RunProgress(runId, sanitizeLabel(label), datasetSource, k, cases.size(), operator);
         progress.retrievalOnly = retrievalOnly;
+        progress.queryRewriteEnabled = queryRewriteEnabled == null ? queryRewriteProperties.isEnabled() : queryRewriteEnabled;
+        progress.queryRewriteOverride = queryRewriteEnabled;
+        progress.datasetHash = fingerprint(cases);
+        progress.searchIdentityHash = fingerprint(searchUserId);
+        progress.rewriteCache = rewriteCache == null ? new EvalRewriteCache.Options("LIVE", null, null) : rewriteCache;
+        if (progress.rewriteCache.mode().equals("REPLAY") && !progress.queryRewriteEnabled) {
+            throw new CustomException("回放必须启用 Query Rewrite", HttpStatus.BAD_REQUEST);
+        }
+        progress.rewriteModelFingerprint = progress.rewriteCache.modelFingerprint() != null
+                ? progress.rewriteCache.modelFingerprint() : fingerprint(caseRunner.primaryLlmDescription());
         latest = progress;
         remember(progress);
         HumanReviewSampler sampler = HumanReviewSampler.of(properties.getHumanReviewSampleRate(), properties.getRandomSeed());
@@ -258,13 +293,22 @@ public class RagEvalService {
         try {
             List<EvalCaseResult> results = new ArrayList<>(cases.size());
             for (EvalCase evalCase : cases) {
-                results.add(progress.retrievalOnly
-                        ? caseRunner.run(evalCase, searchUserId, progress.topK, sampler, true)
-                        : caseRunner.run(evalCase, searchUserId, progress.topK, sampler));
+                try (var ignored = progress.queryRewriteEnabled ? EvalRewriteCache.open(
+                        Paths.get(properties.getOutputDir()).resolve("rewrite-cache"),
+                        new EvalRewriteCache.Context(evalCase.id(), progress.datasetHash, evalCase.question(),
+                                progress.rewriteModelFingerprint, progress.searchIdentityHash),
+                        progress.runId, progress.rewriteCache) : null) {
+                    results.add(progress.queryRewriteOverride != null || progress.queryRewriteEnabled
+                            ? caseRunner.run(evalCase, searchUserId, progress.topK, sampler, progress.retrievalOnly,
+                                    progress.queryRewriteEnabled)
+                            : progress.retrievalOnly
+                                ? caseRunner.run(evalCase, searchUserId, progress.topK, sampler, true)
+                                : caseRunner.run(evalCase, searchUserId, progress.topK, sampler));
+                }
                 progress.completedCases = results.size();
             }
             EvalReport report = new EvalReport(progress.runId, progress.label, progress.datasetSource, progress.topK,
-                    progress.startedAt, Instant.now(), configSnapshot(progress.topK, progress.retrievalOnly),
+                    progress.startedAt, Instant.now(), configSnapshot(progress),
                     EvalReportAggregator.summarize(results), EvalReportAggregator.diagnosisGuide(), List.copyOf(results));
             Path reportPath = writeReport(report);
             progress.succeed(report.summary(), reportPath.toString());
@@ -285,10 +329,21 @@ public class RagEvalService {
         return file;
     }
 
-    private Map<String, Object> configSnapshot(int topK, boolean retrievalOnly) {
+    private Map<String, Object> configSnapshot(RunProgress progress) {
         Map<String, Object> config = new LinkedHashMap<>();
-        config.put("topK", topK);
-        config.put("retrievalOnly", retrievalOnly);
+        config.put("topK", progress.topK);
+        config.put("retrievalOnly", progress.retrievalOnly);
+        config.put("queryRewriteEnabled", progress.queryRewriteEnabled);
+        config.put("queryRewriteTimeoutMillis", queryRewriteProperties.getTimeoutMillis());
+        config.put("queryRewriteMinRemainingMillis", queryRewriteProperties.getMinRemainingMillis());
+        config.put("queryRewriteMaxInputChars", queryRewriteProperties.getMaxInputChars());
+        config.put("queryRewriteMaxOutputChars", queryRewriteProperties.getMaxOutputChars());
+        config.put("queryRewriteMaxTokens", queryRewriteProperties.getMaxTokens());
+        config.put("rewriteCacheMode", progress.rewriteCache.mode());
+        config.put("rewriteModelFingerprint", progress.rewriteModelFingerprint);
+        config.put("rewriteCacheSourceAttemptId", progress.rewriteCache.sourceAttemptId());
+        config.put("datasetHash", progress.datasetHash);
+        config.put("searchIdentityHash", progress.searchIdentityHash);
         config.put("llm", caseRunner.primaryLlmDescription());
         config.put("generationMaxTokens", properties.getGenerationMaxTokens());
         config.put("judgeMaxTokens", properties.getJudgeMaxTokens());
@@ -313,6 +368,15 @@ public class RagEvalService {
         config.put("humanReviewSampleRate", properties.getHumanReviewSampleRate());
         config.put("randomSeed", properties.getRandomSeed());
         return config;
+    }
+
+    private String fingerprint(Object value) {
+        try {
+            byte[] bytes = objectMapper.writeValueAsBytes(value);
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (Exception e) {
+            throw new IllegalStateException("无法记录评测数据指纹", e);
+        }
     }
 
     private void remember(RunProgress progress) {
@@ -372,6 +436,12 @@ public class RagEvalService {
         private volatile String message;
         private volatile Instant finishedAt;
         private volatile boolean retrievalOnly;
+        private boolean queryRewriteEnabled;
+        private EvalRewriteCache.Options rewriteCache;
+        private String rewriteModelFingerprint;
+        private Boolean queryRewriteOverride;
+        private String datasetHash;
+        private String searchIdentityHash;
 
         RunProgress(String runId, String label, String datasetSource, int topK, int totalCases, String operator) {
             this.runId = runId;

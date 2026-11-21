@@ -6,6 +6,8 @@ import co.elastic.clients.elasticsearch.core.SearchRequest;
 import co.elastic.clients.elasticsearch.core.SearchResponse;
 import co.elastic.clients.elasticsearch.core.search.Hit;
 import co.elastic.clients.elasticsearch.core.search.TotalHitsRelation;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpServer;
 import com.yizhaoqi.smartpai.client.EmbeddingClient;
 import com.yizhaoqi.smartpai.client.RerankClient;
 import com.yizhaoqi.smartpai.config.ContextualRetrievalProperties;
@@ -19,7 +21,11 @@ import com.yizhaoqi.smartpai.repository.UserRepository;
 import com.yizhaoqi.smartpai.utils.RequestDeadline;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -29,6 +35,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -41,6 +48,10 @@ class HybridSearchServiceTest {
 
     private final ElasticsearchClient esClient = mock(ElasticsearchClient.class);
     private final EmbeddingClient embeddingClient = mock(EmbeddingClient.class);
+    private final LlmProviderRouter rewriteRouter = mock(LlmProviderRouter.class);
+    private final com.yizhaoqi.smartpai.config.QueryRewriteProperties rewriteProperties = new com.yizhaoqi.smartpai.config.QueryRewriteProperties();
+    private final com.yizhaoqi.smartpai.service.search.QueryRewriteService rewriteService =
+            new com.yizhaoqi.smartpai.service.search.QueryRewriteService(rewriteRouter, rewriteProperties, new com.fasterxml.jackson.databind.ObjectMapper());
     private final RerankClient rerankClient = mock(RerankClient.class);
     private final UserRepository userRepository = mock(UserRepository.class);
     private final OrgTagCacheService orgTagCacheService = mock(OrgTagCacheService.class);
@@ -58,7 +69,7 @@ class HybridSearchServiceTest {
     @BeforeEach
     void setUp() throws Exception {
         service = new HybridSearchService(esClient, embeddingClient, rerankClient, properties, contextualProperties,
-                userRepository, orgTagCacheService, fileUploadRepository, Runnable::run);
+                userRepository, orgTagCacheService, fileUploadRepository, Runnable::run, rewriteService);
 
         User user = new User();
         user.setId(7L);
@@ -90,6 +101,78 @@ class HybridSearchServiceTest {
             }
             return response(knnHits);
         });
+    }
+
+    @Test
+    void rewriteOnlyAffectsEmbeddingAndKeepsOriginalBm25RerankAndPermissions() {
+        String original = "上次那个 ES 混合检索怎么弄的";
+        String rewritten = "ES 混合检索实现方法";
+        when(rewriteRouter.completeReActTurn(anyString(), anyList(), anyList(), anyInt(), any(), any(java.time.Duration.class)))
+                .thenReturn(new LlmProviderRouter.ReActTurn("{\"query\":\"" + rewritten + "\"}", List.of(), java.util.Map.of(), "stop", 10, 5));
+        when(rerankClient.rerank(eq(original), anyList())).thenReturn(List.of());
+        var trace = service.searchWithTrace(original, "7", 5, true);
+        verify(embeddingClient).embed(List.of(rewritten), "7", EmbeddingClient.UsageType.QUERY);
+        verify(rerankClient).rerank(eq(original), anyList());
+        SearchRequest bm25 = capturedRequests.stream().filter(r -> r.knn().isEmpty()).findFirst().orElseThrow();
+        SearchRequest knn = capturedRequests.stream().filter(r -> !r.knn().isEmpty()).findFirst().orElseThrow();
+        assertTrue(bm25.toString().contains(original));
+        assertPermissionFilter(bm25.query().bool().filter().get(0));
+        assertPermissionFilter(knn.knn().get(0).filter().get(0));
+        assertEquals(rewritten, trace.queryRewrite().effectiveQuery());
+        assertEquals(rewritten, trace.knnQuery());
+    }
+
+    @Test
+    void detailedTraceCapturesTenResultsWithoutChangingTopFiveOrRecallWindow() {
+        bm25Hits = new ArrayList<>();
+        for (int i = 1; i <= 12; i++) {
+            bm25Hits.add(hit("d" + i, i));
+        }
+        knnHits = List.copyOf(bm25Hits);
+        List<RerankClient.RerankHit> scores = new ArrayList<>();
+        for (int i = 0; i < 12; i++) {
+            scores.add(new RerankClient.RerankHit(i, 0.99 - i * 0.01));
+        }
+        when(rerankClient.rerank(anyString(), anyList())).thenReturn(scores);
+
+        var trace = service.searchWithTrace("query", "7", 5, false);
+
+        assertEquals(List.of(1, 2, 3, 4, 5), trace.results().stream().map(SearchResult::getChunkId).toList());
+        assertEquals(10, trace.top10().size());
+        assertEquals(10, trace.top10().get(9).getChunkId());
+        assertEquals("manual.pdf", trace.top10().get(9).getFileName());
+        assertEquals("query", trace.knnQuery());
+        assertEquals(150, capturedRequests.get(0).size(), "诊断top10不得扩大按top5计算的召回窗口");
+    }
+
+    @Test
+    void embeddingFailureDoesNotClaimKnnQueryWasUsed() {
+        when(embeddingClient.embed(anyList(), anyString(), eq(EmbeddingClient.UsageType.QUERY)))
+                .thenThrow(new IllegalStateException("embedding unavailable"));
+        when(rerankClient.rerank(anyString(), anyList())).thenReturn(List.of());
+
+        var trace = service.searchWithTrace("query", "7", 5, false);
+
+        org.junit.jupiter.api.Assertions.assertNull(trace.knnQuery());
+        assertEquals("BM25_ONLY", trace.mode());
+        assertTrue(capturedRequests.stream().allMatch(r -> r.knn().isEmpty()));
+    }
+
+    @Test
+    void authorizationFailureDoesNotCallRewriteOrSearch() {
+        when(userRepository.findById(7L)).thenReturn(Optional.empty());
+        assertTrue(service.searchWithTrace("ES", "7", 5, true).results().isEmpty());
+        org.mockito.Mockito.verifyNoInteractions(rewriteRouter, esClient);
+    }
+
+    @Test
+    void rewriteFailureUsesOriginalEmbeddingAndKeepsTrace() {
+        when(rewriteRouter.completeReActTurn(anyString(), anyList(), anyList(), anyInt(), any(), any(java.time.Duration.class)))
+                .thenThrow(new IllegalStateException("unavailable"));
+        when(rerankClient.rerank(anyString(), anyList())).thenReturn(List.of());
+        var trace = service.searchWithTrace("ES 检索", "7", 5, true);
+        verify(embeddingClient).embed(List.of("ES 检索"), "7", EmbeddingClient.UsageType.QUERY);
+        assertEquals(com.yizhaoqi.smartpai.service.search.QueryRewriteService.Status.FAILED, trace.queryRewrite().status());
     }
 
     @Test
@@ -136,6 +219,51 @@ class HybridSearchServiceTest {
         assertEquals(raw / (2.0 / 61), results.get(0).getScore(), 1e-12, "出口分数按 RRF 理论上界 2/(k+1) 换算");
         assertTrue(results.stream().allMatch(r -> "HYBRID_RRF".equals(r.getRetrievalMode())),
                 "RRF 分数与 rerank 分数量纲不同，单独标记检索模式");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void fallsBackOnEmptyRerankResponseButHonorsValidLowScores(boolean emptyResponse) throws Exception {
+        String body = emptyResponse ? """
+                {"output":{"results":[]}}
+                """ : """
+                {"output":{"results":[
+                  {"index":0,"relevance_score":0.03},
+                  {"index":1,"relevance_score":0.02},
+                  {"index":2,"relevance_score":0.01}
+                ]}}
+                """;
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/rerank", exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                byte[] response = body.getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            }
+        });
+        server.start();
+        try {
+            properties.getRerank().setUrl("http://127.0.0.1:" + server.getAddress().getPort() + "/rerank");
+            properties.getRerank().setApiKey("test-key");
+            properties.setRrfScoreThreshold(0);
+            RerankClient httpRerankClient = new RerankClient(properties, mock(ModelProviderConfigService.class), new ObjectMapper());
+            HybridSearchService httpSearch = new HybridSearchService(esClient, embeddingClient, httpRerankClient, properties,
+                    contextualProperties, userRepository, orgTagCacheService, fileUploadRepository, Runnable::run, rewriteService);
+
+            HybridSearchService.SearchTrace trace = httpSearch.searchWithTrace("发布前迁移检查", "7", 2);
+
+            if (emptyResponse) {
+                assertEquals("HYBRID_RRF", trace.mode());
+                assertEquals(List.of(2, 1), trace.results().stream().map(SearchResult::getChunkId).toList());
+            } else {
+                assertEquals("HYBRID", trace.mode());
+                assertTrue(trace.results().isEmpty());
+            }
+        } finally {
+            server.stop(0);
+        }
     }
 
     @Test

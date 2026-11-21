@@ -94,6 +94,32 @@ class LlmProviderRouterFailoverTest {
     }
 
     @Test
+    void blockingTotalBudgetCancelsSlowProviderWithoutFailingOverAfterTimeout() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        primary.removeContext("/");
+        primary.createContext("/", exchange -> {
+            try {
+                release.await(3, TimeUnit.SECONDS);
+                exchange.sendResponseHeaders(503, -1);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                exchange.close();
+            }
+        });
+        try {
+            org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(2), () ->
+                    org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class, () ->
+                            router.completeReActTurn("1", List.of(Map.of("role", "user", "content", "q")), List.of(), 20,
+                                    com.yizhaoqi.smartpai.client.resilience.ModelCallPriority.ONLINE,
+                                    java.time.Duration.ofMillis(150))));
+            assertNull(backupRequestBody.get(), "total timeout cancels retries/failover instead of creating background model work");
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
     void streamFailsOverBeforeAnyContent() throws Exception {
         StringBuilder content = new StringBuilder();
         AtomicReference<Throwable> error = new AtomicReference<>();

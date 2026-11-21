@@ -17,6 +17,7 @@ import com.yizhaoqi.smartpai.model.User;
 import com.yizhaoqi.smartpai.repository.FileUploadRepository;
 import com.yizhaoqi.smartpai.repository.UserRepository;
 import com.yizhaoqi.smartpai.service.chunk.ContextualChunkText;
+import com.yizhaoqi.smartpai.service.search.QueryRewriteService;
 import com.yizhaoqi.smartpai.service.index.KnowledgeIndexNames;
 import com.yizhaoqi.smartpai.service.search.RrfFusion;
 import com.yizhaoqi.smartpai.utils.RequestDeadline;
@@ -75,6 +76,7 @@ public class HybridSearchService {
     private final OrgTagCacheService orgTagCacheService;
     private final FileUploadRepository fileUploadRepository;
     private final Executor recallExecutor;
+    private final QueryRewriteService queryRewriteService;
 
     public HybridSearchService(ElasticsearchClient esClient,
                                EmbeddingClient embeddingClient,
@@ -84,7 +86,8 @@ public class HybridSearchService {
                                UserRepository userRepository,
                                OrgTagCacheService orgTagCacheService,
                                FileUploadRepository fileUploadRepository,
-                               @Qualifier("searchRecallExecutor") Executor recallExecutor) {
+                               @Qualifier("searchRecallExecutor") Executor recallExecutor,
+                               QueryRewriteService queryRewriteService) {
         this.esClient = esClient;
         this.embeddingClient = embeddingClient;
         this.rerankClient = rerankClient;
@@ -94,23 +97,29 @@ public class HybridSearchService {
         this.orgTagCacheService = orgTagCacheService;
         this.fileUploadRepository = fileUploadRepository;
         this.recallExecutor = recallExecutor;
+        this.queryRewriteService = queryRewriteService;
     }
 
     /**
      * 带权限过滤的混合搜索（自己的文档、公开文档、所属组织及其上级组织的文档）
      */
     public List<SearchResult> searchWithPermission(String query, String userId, int topK) {
-        return search(query, userId, topK, false).results();
+        return search(query, userId, topK, false, null).results();
     }
 
     /**
      * 与 {@link #searchWithPermission} 相同的检索，额外返回各阶段的中间结果（每一路召回、RRF 候选），供评测分阶段统计
      */
     public SearchTrace searchWithTrace(String query, String userId, int topK) {
-        return search(query, userId, topK, true);
+        return search(query, userId, topK, true, null);
     }
 
-    private SearchTrace search(String query, String userId, int topK, boolean detailed) {
+    /** Per-run override enables baseline/treatment evaluation without mutating global settings. */
+    public SearchTrace searchWithTrace(String query, String userId, int topK, boolean queryRewriteEnabled) {
+        return search(query, userId, topK, true, queryRewriteEnabled);
+    }
+
+    private SearchTrace search(String query, String userId, int topK, boolean detailed, Boolean rewriteOverride) {
         logger.debug("开始带权限搜索，查询: {}, 用户ID: {}", query, userId);
         Query permissionFilter;
         try {
@@ -123,11 +132,12 @@ public class HybridSearchService {
             return SearchTrace.empty();
         }
 
+        QueryRewriteService.RewriteTrace rewrite = queryRewriteService.rewrite(query, userId, rewriteOverride);
         try {
-            return hybridSearch(query, userId, topK, permissionFilter, detailed);
+            return hybridSearch(query, rewrite.effectiveQuery(), userId, topK, permissionFilter, detailed).withRewrite(rewrite);
         } catch (Exception e) {
             logger.error("带权限的混合搜索失败，降级为纯文本搜索", e);
-            return SearchTrace.textOnly(safeTextOnlySearch(query, permissionFilter, topK, TEXT_ONLY_MIN_SCORE));
+            return SearchTrace.textOnly(safeTextOnlySearch(query, permissionFilter, topK, TEXT_ONLY_MIN_SCORE)).withRewrite(rewrite);
         }
     }
 
@@ -137,7 +147,7 @@ public class HybridSearchService {
     public List<SearchResult> search(String query, int topK) {
         logger.warn("使用了没有权限过滤的搜索方法，建议使用 searchWithPermission 方法");
         try {
-            return hybridSearch(query, "system", topK, null, false).results();
+            return hybridSearch(query, query, "system", topK, null, false).results();
         } catch (Exception e) {
             logger.error("混合搜索失败，降级为纯文本搜索", e);
             try {
@@ -149,9 +159,9 @@ public class HybridSearchService {
         }
     }
 
-    private SearchTrace hybridSearch(String query, String requesterId, int topK, Query filter, boolean detailed) {
+    private SearchTrace hybridSearch(String query, String semanticQuery, String requesterId, int topK, Query filter, boolean detailed) {
         // 向量生成失败等同于 KNN 这一路失败，BM25 照常召回
-        List<Float> queryVector = embedToVectorList(query, requesterId);
+        List<Float> queryVector = embedToVectorList(semanticQuery, requesterId);
         int window = recallWindow(topK);
         CompletableFuture<List<Hit<EsDocument>>> bm25Future =
                 CompletableFuture.supplyAsync(() -> recall(buildBm25Request(query, filter, window)), recallExecutor);
@@ -177,7 +187,7 @@ public class HybridSearchService {
         logger.debug("召回完成: mode={}, window={}, bm25={}, knn={}, fused={}",
                 recallMode, window, bm25.hits().size(), knn.hits().size(), fused.size());
 
-        Ranked ranked = rerankAndTruncate(query, fused, topK, recallMode);
+        Ranked ranked = rerankAndTruncate(query, fused, topK, recallMode, detailed);
         attachFileNames(ranked.results());
         if (!detailed) {
             return new SearchTrace(ranked.results(), List.of(), List.of(), List.of(), ranked.mode(), ranked.thresholdDroppedInTopK());
@@ -188,10 +198,12 @@ public class HybridSearchService {
         List<SearchResult> bm25Ranked = pathResults(bm25.hits(), "BM25");
         List<SearchResult> knnRanked = pathResults(knn.hits(), "KNN");
         List<SearchResult> all = new ArrayList<>(candidates);
+        all.addAll(ranked.top10());
         all.addAll(bm25Ranked);
         all.addAll(knnRanked);
         attachFileNames(all);
-        return new SearchTrace(ranked.results(), candidates, bm25Ranked, knnRanked, ranked.mode(), ranked.thresholdDroppedInTopK());
+        return new SearchTrace(ranked.results(), candidates, bm25Ranked, knnRanked, ranked.mode(),
+                ranked.thresholdDroppedInTopK(), null, ranked.top10(), queryVector == null ? null : semanticQuery);
     }
 
     /**
@@ -233,18 +245,19 @@ public class HybridSearchService {
         return fused.subList(0, Math.min(fused.size(), Math.max(properties.getRerank().getMaxCandidates(), topK)));
     }
 
-    private Ranked rerankAndTruncate(String query, List<RrfFusion.Fused<Hit<EsDocument>>> fused, int topK, String recallMode) {
+    private Ranked rerankAndTruncate(String query, List<RrfFusion.Fused<Hit<EsDocument>>> fused, int topK, String recallMode,
+                                     boolean detailed) {
         HybridSearchProperties.Rerank cfg = properties.getRerank();
         List<RrfFusion.Fused<Hit<EsDocument>>> candidates = candidates(fused, topK);
         if (candidates.isEmpty()) {
-            return new Ranked(new ArrayList<>(), recallMode, 0);
+            return new Ranked(new ArrayList<>(), recallMode, 0, List.of());
         }
         if (!cfg.isEnabled()) {
-            return rrfTopK(candidates, topK, recallMode);
+            return rrfTopK(candidates, topK, recallMode, detailed);
         }
         if (!RequestDeadline.hasAtLeast(Duration.ofMillis(cfg.getSkipBelowMillis()))) {
             logger.info("问答请求剩余时间不足 {}ms，跳过 rerank，按 RRF 顺序返回", cfg.getSkipBelowMillis());
-            return rrfTopK(candidates, topK, recallMode);
+            return rrfTopK(candidates, topK, recallMode, detailed);
         }
 
         try {
@@ -262,17 +275,22 @@ public class HybridSearchService {
             int dropped = (int) ranked.stream().limit(topK).filter(hit -> hit.score() < cfg.getScoreThreshold()).count();
             logger.debug("rerank 截断: candidates={}, 阈值={}, 前 topK 中被阈值丢掉={}, 返回={}",
                     candidates.size(), cfg.getScoreThreshold(), dropped, results.size());
-            return new Ranked(results, recallMode, dropped);
+            List<SearchResult> top10 = detailed ? ranked.stream()
+                    .filter(hit -> hit.score() >= cfg.getScoreThreshold())
+                    .limit(10)
+                    .map(hit -> toSearchResult(candidates.get(hit.index()).item().source(), hit.score(), recallMode))
+                    .collect(Collectors.toCollection(ArrayList::new)) : List.of();
+            return new Ranked(results, recallMode, dropped, top10);
         } catch (Exception e) {
             logger.warn("rerank 调用失败，按 RRF 排名截取 topK: {}", e.getMessage());
-            return rrfTopK(candidates, topK, recallMode);
+            return rrfTopK(candidates, topK, recallMode, detailed);
         }
     }
 
     /**
      * RRF 兜底同样按阈值过滤：只被单路召回且名次靠后的结果不交给模型，宁可返回空也不塞不相关的文档
      */
-    private Ranked rrfTopK(List<RrfFusion.Fused<Hit<EsDocument>>> candidates, int topK, String recallMode) {
+    private Ranked rrfTopK(List<RrfFusion.Fused<Hit<EsDocument>>> candidates, int topK, String recallMode, boolean detailed) {
         // 阈值按两路都成功时的量纲配置；只有一路召回时分数上限减半，阈值也减半，保持"平均名次"的含义一致
         int activePaths = MODE_HYBRID.equals(recallMode) ? 2 : 1;
         double threshold = properties.getRrfScoreThreshold() * activePaths / 2d;
@@ -283,7 +301,12 @@ public class HybridSearchService {
                 .map(c -> toSearchResult(c.item().source(), c.score(), mode))
                 .collect(Collectors.toCollection(ArrayList::new));
         int dropped = (int) candidates.stream().limit(topK).filter(c -> c.score() < threshold).count();
-        return new Ranked(results, mode, dropped);
+        List<SearchResult> top10 = detailed ? candidates.stream()
+                .filter(c -> c.score() >= threshold)
+                .limit(10)
+                .map(c -> toSearchResult(c.item().source(), c.score(), mode))
+                .collect(Collectors.toCollection(ArrayList::new)) : List.of();
+        return new Ranked(results, mode, dropped, top10);
     }
 
     /**
@@ -569,7 +592,27 @@ public class HybridSearchService {
                               List<SearchResult> bm25Ranked,
                               List<SearchResult> knnRanked,
                               String mode,
-                              int thresholdDroppedInTopK) {
+                              int thresholdDroppedInTopK,
+                              QueryRewriteService.RewriteTrace queryRewrite,
+                              List<SearchResult> top10,
+                              String knnQuery) {
+
+        public SearchTrace(List<SearchResult> results, List<SearchResult> candidates,
+                           List<SearchResult> bm25Ranked, List<SearchResult> knnRanked,
+                           String mode, int thresholdDroppedInTopK, QueryRewriteService.RewriteTrace queryRewrite) {
+            this(results, candidates, bm25Ranked, knnRanked, mode, thresholdDroppedInTopK, queryRewrite, List.of(), null);
+        }
+
+        public SearchTrace(List<SearchResult> results, List<SearchResult> candidates,
+                           List<SearchResult> bm25Ranked, List<SearchResult> knnRanked,
+                           String mode, int thresholdDroppedInTopK) {
+            this(results, candidates, bm25Ranked, knnRanked, mode, thresholdDroppedInTopK, null);
+        }
+
+        SearchTrace withRewrite(QueryRewriteService.RewriteTrace rewrite) {
+            return new SearchTrace(results, candidates, bm25Ranked, knnRanked, mode, thresholdDroppedInTopK,
+                    rewrite, top10, knnQuery);
+        }
 
         static SearchTrace empty() {
             return new SearchTrace(new ArrayList<>(), List.of(), List.of(), List.of(), null, 0);
@@ -580,7 +623,7 @@ public class HybridSearchService {
         }
     }
 
-    private record Ranked(List<SearchResult> results, String mode, int thresholdDroppedInTopK) {
+    private record Ranked(List<SearchResult> results, String mode, int thresholdDroppedInTopK, List<SearchResult> top10) {
     }
 
     private record RecallOutcome(List<Hit<EsDocument>> hits, String error) {

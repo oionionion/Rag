@@ -1,6 +1,7 @@
 package com.yizhaoqi.smartpai.service.eval;
 
 import java.util.List;
+import com.yizhaoqi.smartpai.service.search.QueryRewriteService;
 
 /**
  * 单条用例的评测明细
@@ -36,8 +37,22 @@ public record EvalCaseResult(
         String error,
         long latencyMs,
         /* 分阶段检索指标，旧报告没有这一项 */
-        Stages stages
+        Stages stages,
+        QueryRewriteService.RewriteTrace queryRewrite,
+        Long retrievalLatencyMs
 ) {
+
+    public EvalCaseResult(String caseId, String question, String referenceAnswer, List<String> expectedFileMd5s,
+                          List<String> expectedFileNames, List<String> expectedEvidence, String retrievalMode,
+                          List<RetrievedChunk> retrieved, Boolean retrievalHit, Boolean docHit, Integer firstRelevantRank,
+                          Double reciprocalRank, Double expectedDocCoverage, String answer, Integer judgeScore,
+                          Boolean judgeCorrect, String judgeReason, String judgeRawOutput, EvalDiagnosis diagnosis,
+                          boolean needsHumanReview, String reviewReason, String error, long latencyMs, Stages stages) {
+        this(caseId, question, referenceAnswer, expectedFileMd5s, expectedFileNames, expectedEvidence, retrievalMode,
+                retrieved, retrievalHit, docHit, firstRelevantRank, reciprocalRank, expectedDocCoverage, answer, judgeScore,
+                judgeCorrect, judgeReason, judgeRawOutput, diagnosis, needsHumanReview, reviewReason, error, latencyMs,
+                stages, null, null);
+    }
 
     public EvalCaseResult(String caseId, String question, String referenceAnswer, List<String> expectedFileMd5s,
                           List<String> expectedFileNames, List<String> expectedEvidence, String retrievalMode,
@@ -55,7 +70,12 @@ public record EvalCaseResult(
      * @param rawScore 换算前的原始分，候选列表里就是 RRF 原始分，可离线模拟不同 RRF 阈值
      */
     public record RetrievedChunk(int rank, String fileMd5, String fileName, Integer chunkId, Double score, Double rawScore,
-                                 boolean relevant) {
+                                 boolean relevant, List<String> matchedEvidence, String textContent, String scoreType) {
+
+        public RetrievedChunk(int rank, String fileMd5, String fileName, Integer chunkId, Double score, Double rawScore,
+                              boolean relevant) {
+            this(rank, fileMd5, fileName, chunkId, score, rawScore, relevant, List.of(), null, null);
+        }
 
         public RetrievedChunk(int rank, String fileMd5, String fileName, Integer chunkId, Double score, boolean relevant) {
             this(rank, fileMd5, fileName, chunkId, score, null, relevant);
@@ -89,7 +109,17 @@ public record EvalCaseResult(
                          Double precisionAtK,
                          int irrelevantInTopK,
                          int returnedCount,
-                         List<RetrievedChunk> candidates) {
+                         List<RetrievedChunk> candidates,
+                         List<RetrievedChunk> top10,
+                         String knnQuery) {
+        public Stages(Boolean candidateHit, int candidateCount, Integer relevantInCandidates, Double ndcgAtK,
+                      Boolean bm25Hit, Integer bm25FirstRank, Boolean knnHit, Integer knnFirstRank,
+                      int thresholdDroppedInTopK, Double precisionAtK, int irrelevantInTopK, int returnedCount,
+                      List<RetrievedChunk> candidates) {
+            this(candidateHit, candidateCount, relevantInCandidates, ndcgAtK, bm25Hit, bm25FirstRank,
+                    knnHit, knnFirstRank, thresholdDroppedInTopK, precisionAtK, irrelevantInTopK,
+                    returnedCount, candidates, List.of(), null);
+        }
     }
 
     public boolean judged() {

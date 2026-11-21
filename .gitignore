@@ -77,6 +77,8 @@ src/main/resources/cert
 
 # 离线 RAG 评测报告（eval.output-dir）
 /eval-reports
+# Personal evaluation questions/labels may contain private material.
+/eval-datasets
 
 # Local release configuration and Python caches
 /scripts/.deploy/

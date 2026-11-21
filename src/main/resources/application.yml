@@ -329,6 +329,14 @@ chat:
     min-tool-round-seconds: ${CHAT_DEADLINE_MIN_TOOL_ROUND_SECONDS:15}
 
 search:
+  # 仅改写 KNN 查询；BM25 / rerank / 回答保留原问题，失败回退。个人语料 A/B 验证后再启用。
+  query-rewrite:
+    enabled: ${SEARCH_QUERY_REWRITE_ENABLED:false}
+    timeout-millis: ${SEARCH_QUERY_REWRITE_TIMEOUT_MILLIS:1500}
+    min-remaining-millis: ${SEARCH_QUERY_REWRITE_MIN_REMAINING_MILLIS:3000}
+    max-input-chars: ${SEARCH_QUERY_REWRITE_MAX_INPUT_CHARS:2000}
+    max-output-chars: ${SEARCH_QUERY_REWRITE_MAX_OUTPUT_CHARS:512}
+    max-tokens: ${SEARCH_QUERY_REWRITE_MAX_TOKENS:160}
   hybrid:
     # BM25 与 KNN 两路并行召回，每路窗口 = topK * recall-multiplier（不超过 max-recall-window）
     recall-multiplier: ${SEARCH_HYBRID_RECALL_MULTIPLIER:30}

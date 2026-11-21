@@ -116,6 +116,17 @@ public final class RetrievalMetrics {
                 && containsEvidence(result, normalizedEvidence(evalCase));
     }
 
+    /** Original annotation phrases, restricted to the expected document just like isRelevant. */
+    public static List<String> matchedEvidence(SearchResult result, EvalCase evalCase) {
+        if (!isDocRelevant(result, lower(evalCase.expectedFileMd5s()), lower(evalCase.expectedFileNames()))) {
+            return List.of();
+        }
+        String text = normalizeText(result.getTextContent());
+        return evalCase.expectedEvidence().stream()
+                .filter(phrase -> !normalizeText(phrase).isEmpty() && text.contains(normalizeText(phrase)))
+                .toList();
+    }
+
     static boolean isDocRelevant(SearchResult result, Set<String> expectedMd5s, Set<String> expectedNames) {
         String md5 = lower(result.getFileMd5());
         String name = lower(result.getFileName());
@@ -144,7 +155,7 @@ public final class RetrievalMetrics {
         if (text == null) {
             return "";
         }
-        return Normalizer.normalize(text, Normalizer.Form.NFKC).replaceAll("\\s+", "").toLowerCase(Locale.ROOT);
+        return Normalizer.normalize(text, Normalizer.Form.NFKC).replaceAll("(?U)\\s+", "").toLowerCase(Locale.ROOT);
     }
 
     private static int limit(List<SearchResult> results, int k) {

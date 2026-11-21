@@ -213,14 +213,15 @@ class RagEvalCaseRunnerTest {
     }
 
     @Test
-    void emptyRetrievalUsesNoResultPromptAndModeNone() {
-        when(searchService.searchWithTrace(anyString(), eq("7"), anyInt())).thenReturn(trace(List.of()));
+    void emptyRetrievalUsesNoResultPromptAndKeepsTraceMode() {
+        when(searchService.searchWithTrace(anyString(), eq("7"), anyInt())).thenReturn(
+                new HybridSearchService.SearchTrace(List.of(), List.of(), List.of(), List.of(), "HYBRID", 0));
         llmReplies.add("暂无相关信息");
         llmReplies.add("{\"score\": 1, \"correct\": false}");
 
         EvalCaseResult result = runner.run(evalCase(List.of()), "7", 3, noSampling);
 
-        assertEquals("NONE", result.retrievalMode());
+        assertEquals("HYBRID", result.retrievalMode());
         assertNull(result.retrievalHit());
         assertEquals(EvalDiagnosis.NOT_LABELED, result.diagnosis());
     }
@@ -261,6 +262,44 @@ class RagEvalCaseRunnerTest {
         assertEquals(0.5, stages.precisionAtK(), 1e-9, "返回 2 条、1 条相关");
         assertEquals(1, stages.irrelevantInTopK());
         assertEquals(2, stages.returnedCount());
+    }
+
+    @Test
+    void diagnosticRankSixIsPersistedButDoesNotBecomeAHitAtFive() throws Exception {
+        SearchResult noise = result("other", "x.pdf", "HYBRID");
+        SearchResult relevant = result("m1", "config.pdf", "HYBRID");
+        List<SearchResult> top5 = List.of(noise, noise, noise, noise, noise);
+        List<SearchResult> top10 = List.of(noise, noise, noise, noise, noise, relevant);
+        when(searchService.searchWithTrace(anyString(), eq("7"), eq(5))).thenReturn(
+                new HybridSearchService.SearchTrace(top5, top10, List.of(), List.of(),
+                        "HYBRID", 0, null, top10, "实际向量查询"));
+
+        EvalCaseResult result = runner.run(evalCase(List.of("m1")), "7", 5, noSampling, true);
+
+        assertFalse(result.retrievalHit());
+        assertEquals(0, result.firstRelevantRank());
+        assertEquals(6, result.stages().top10().size());
+        assertTrue(result.stages().top10().get(5).relevant());
+        JsonNode serialized = objectMapper.readTree(objectMapper.writeValueAsString(result));
+        assertEquals("实际向量查询", serialized.path("stages").path("knnQuery").asText());
+        assertEquals(6, serialized.path("stages").path("top10").get(5).path("rank").asInt());
+        assertTrue(llmCalls.isEmpty(), "诊断记录不触发生成或评委");
+    }
+
+    @Test
+    void rewriteOverrideAndTimingAreKeptInRetrievalOnlyReport() {
+        var rewrite = new com.yizhaoqi.smartpai.service.search.QueryRewriteService.RewriteTrace(
+                "端口？", "服务端口配置", com.yizhaoqi.smartpai.service.search.QueryRewriteService.Status.APPLIED,
+                25L, 10, 5);
+        var result = result("m1", "config.pdf", "HYBRID");
+        var trace = new HybridSearchService.SearchTrace(List.of(result), List.of(result), List.of(), List.of(),
+                "HYBRID", 0, rewrite);
+        when(searchService.searchWithTrace("端口？", "7", 3, true)).thenReturn(trace);
+        EvalCaseResult report = runner.run(evalCase(List.of("m1")), "7", 3, noSampling, true, true);
+        assertEquals(rewrite, report.queryRewrite());
+        assertTrue(report.retrievalLatencyMs() >= 0);
+        assertEquals("端口？", report.question());
+        assertTrue(llmCalls.isEmpty(), "eval runner skips answer/judge; rewrite happened inside retrieval");
     }
 
     private static EvalCase evalCase(List<String> md5s) {

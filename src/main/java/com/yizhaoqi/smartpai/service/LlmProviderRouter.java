@@ -212,6 +212,19 @@ public class LlmProviderRouter {
                                        List<AgentToolRegistry.AgentTool> tools,
                                        int maxCompletionTokens,
                                        ModelCallPriority priority) {
+        return completeReActTurn(requesterId, messages, tools, maxCompletionTokens, priority, null);
+    }
+
+    /** Optional total budget, including retries and provider failover (used by query rewriting). */
+    public ReActTurn completeReActTurn(String requesterId,
+                                       List<Map<String, Object>> messages,
+                                       List<AgentToolRegistry.AgentTool> tools,
+                                       int maxCompletionTokens,
+                                       ModelCallPriority priority,
+                                       Duration totalBudget) {
+        if (totalBudget != null && (totalBudget.isZero() || totalBudget.isNegative())) {
+            throw new IllegalArgumentException("模型调用总预算必须大于零");
+        }
         List<ModelProviderConfigService.ActiveProviderView> chain = providerChain();
         Map<String, Object> request = buildReActRequest(chain.get(0).model(), messages, tools, maxCompletionTokens, false);
 
@@ -222,7 +235,7 @@ public class LlmProviderRouter {
 
         AtomicReference<ModelProviderConfigService.ActiveProviderView> usedProvider = new AtomicReference<>(chain.get(0));
         try {
-            String responseBody = withFailover(chain, 0, priority,
+            var response = withFailover(chain, 0, priority,
                     Duration.ofSeconds(Math.max(modelCallProperties.getTimeout().getLlmBlockingSeconds(), 1L)),
                     new AtomicBoolean(false), usedProvider,
                     provider -> webClientFactory.clientFor(ModelProviderConfigService.SCOPE_LLM, provider)
@@ -233,8 +246,8 @@ public class LlmProviderRouter {
                             .retrieve()
                             .bodyToMono(String.class)
                             .flux())
-                    .next()
-                    .block();
+                    .next();
+            String responseBody = totalBudget == null ? response.block() : response.block(totalBudget);
             ReActTurn turn = parseReActTurn(responseBody, estimatedPromptTokens);
             usageQuotaService.settleReservation(reservation, turn.promptTokens() + turn.completionTokens());
             logger.info("ReAct 回合完成: provider={}, model={}, finishReason={}, toolCalls={}, contentChars={}",

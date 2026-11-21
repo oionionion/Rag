@@ -6,6 +6,7 @@ import com.yizhaoqi.smartpai.exception.CustomException;
 import com.yizhaoqi.smartpai.service.eval.EvalCase;
 import com.yizhaoqi.smartpai.service.eval.EvalHumanReviewService;
 import com.yizhaoqi.smartpai.service.eval.RagEvalService;
+import com.yizhaoqi.smartpai.service.search.EvalRewriteCache;
 import com.yizhaoqi.smartpai.utils.JwtUtils;
 import com.yizhaoqi.smartpai.utils.LogUtils;
 import org.springframework.http.HttpStatus;
@@ -66,7 +67,8 @@ public class RagEvalAdminController {
             return error(HttpStatus.BAD_REQUEST, "datasetPath 与 jsonl 必须且只能提供一个");
         }
         return submit(token, request.topK(), request.label(), hasPath ? request.datasetPath().trim() : "inline",
-                Boolean.TRUE.equals(request.retrievalOnly()),
+                Boolean.TRUE.equals(request.retrievalOnly()), request.queryRewriteEnabled(),
+                request.rewriteCache(),
                 () -> hasPath ? evalService.loadDataset(request.datasetPath()) : evalService.parseInline(request.jsonl()));
     }
 
@@ -78,7 +80,11 @@ public class RagEvalAdminController {
                                        @RequestPart("file") MultipartFile file,
                                        @RequestParam(required = false) Integer topK,
                                        @RequestParam(required = false) String label,
-                                       @RequestParam(required = false) Boolean retrievalOnly) {
+                                       @RequestParam(required = false) Boolean retrievalOnly,
+                                       @RequestParam(required = false) Boolean queryRewriteEnabled,
+                                       @RequestParam(required = false) String rewriteCacheMode,
+                                       @RequestParam(required = false) String rewriteModelFingerprint,
+                                       @RequestParam(required = false) String rewriteCacheSourceAttemptId) {
         if (file == null || file.isEmpty()) {
             return error(HttpStatus.BAD_REQUEST, "上传的数据集为空");
         }
@@ -86,7 +92,8 @@ public class RagEvalAdminController {
             return error(HttpStatus.BAD_REQUEST, "数据集文件不能超过 5MB");
         }
         String source = "upload:" + (file.getOriginalFilename() == null ? "dataset.jsonl" : file.getOriginalFilename());
-        return submit(token, topK, label, source, Boolean.TRUE.equals(retrievalOnly),
+        return submit(token, topK, label, source, Boolean.TRUE.equals(retrievalOnly), queryRewriteEnabled,
+                new EvalRewriteCache.Options(rewriteCacheMode, rewriteModelFingerprint, rewriteCacheSourceAttemptId),
                 () -> evalService.parseInline(new String(readBytes(file), StandardCharsets.UTF_8)));
     }
 
@@ -163,14 +170,15 @@ public class RagEvalAdminController {
     }
 
     private ResponseEntity<?> submit(String token, Integer topK, String label, String source, boolean retrievalOnly,
-                                     DatasetLoader loader) {
+                                     Boolean queryRewriteEnabled, EvalRewriteCache.Options rewriteCache, DatasetLoader loader) {
         String cleanToken = token.replace("Bearer ", "");
         String operator = jwtUtils.extractUsernameFromToken(cleanToken);
         String userId = jwtUtils.extractUserIdFromToken(cleanToken);
         String searchUserId = userId != null && !userId.isBlank() ? userId : operator;
         try {
             List<EvalCase> cases = loader.load();
-            RagEvalService.RunStatus status = evalService.start(cases, source, topK, label, searchUserId, operator, retrievalOnly);
+            RagEvalService.RunStatus status = evalService.start(cases, source, topK, label, searchUserId, operator, retrievalOnly,
+                    queryRewriteEnabled, rewriteCache);
             LogUtils.logUserOperation(operator, "RAG_EVAL_START", status.runId(), "SUBMITTED");
             return ok("评测任务已提交", status);
         } catch (CustomException e) {
@@ -209,7 +217,15 @@ public class RagEvalAdminController {
     /**
      * @param retrievalOnly 只跑检索、只统计检索指标（不生成、不评委打分）
      */
-    public record RunRequest(String datasetPath, String jsonl, Integer topK, String label, Boolean retrievalOnly) {
+    public record RunRequest(String datasetPath, String jsonl, Integer topK, String label, Boolean retrievalOnly,
+                             Boolean queryRewriteEnabled, EvalRewriteCache.Options rewriteCache) {
+        public RunRequest(String datasetPath, String jsonl, Integer topK, String label, Boolean retrievalOnly,
+                          Boolean queryRewriteEnabled) {
+            this(datasetPath, jsonl, topK, label, retrievalOnly, queryRewriteEnabled, null);
+        }
+        public RunRequest(String datasetPath, String jsonl, Integer topK, String label, Boolean retrievalOnly) {
+            this(datasetPath, jsonl, topK, label, retrievalOnly, null, null);
+        }
     }
 
     public record HumanReviewRequest(List<EvalHumanReviewService.HumanReviewInput> reviews) {
