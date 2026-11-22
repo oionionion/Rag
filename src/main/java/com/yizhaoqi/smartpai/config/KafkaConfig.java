@@ -24,6 +24,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name = "file.processing.transport", havingValue = "kafka", matchIfMissing = true)
 @Configuration
 public class KafkaConfig {
 

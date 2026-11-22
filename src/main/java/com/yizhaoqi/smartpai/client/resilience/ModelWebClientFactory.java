@@ -1,12 +1,12 @@
 package com.yizhaoqi.smartpai.client.resilience;
 
 import com.yizhaoqi.smartpai.config.ModelCallProperties;
+import com.yizhaoqi.smartpai.client.ModelEndpoint;
 import com.yizhaoqi.smartpai.service.ModelProviderConfigService;
 import io.netty.channel.ChannelOption;
 import jakarta.annotation.PreDestroy;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
-import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.netty.http.client.HttpClient;
@@ -55,9 +55,8 @@ public class ModelWebClientFactory {
                 .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, Math.max(http.getConnectTimeoutMs(), 1))
                 .responseTimeout(Duration.ofSeconds(Math.max(http.getReadTimeoutSeconds(), 1L)));
 
-        WebClient.Builder builder = WebClient.builder()
+        WebClient.Builder builder = ModelEndpoint.clientBuilder(httpClient)
                 .baseUrl(baseUrl)
-                .clientConnector(new ReactorClientHttpConnector(httpClient))
                 .defaultHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
                 .codecs(configurer -> configurer.defaultCodecs().maxInMemorySize(Math.max(http.getMaxInMemorySizeMb(), 1) * 1024 * 1024));
         if (apiKey != null && !apiKey.isBlank()) {

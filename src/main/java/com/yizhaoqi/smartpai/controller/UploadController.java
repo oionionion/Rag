@@ -1,6 +1,5 @@
 package com.yizhaoqi.smartpai.controller;
 
-import com.yizhaoqi.smartpai.config.KafkaConfig;
 import com.yizhaoqi.smartpai.exception.CustomException;
 import com.yizhaoqi.smartpai.model.FileProcessingTask;
 import com.yizhaoqi.smartpai.model.FileUpload;
@@ -36,8 +35,6 @@ public class UploadController {
     @Autowired
     private UploadService uploadService;
 
-    @Autowired
-    private KafkaConfig kafkaConfig;
 
     @Autowired
     private UserService userService;
@@ -358,31 +355,34 @@ public class UploadController {
                     .orElseThrow(() -> new RuntimeException("文件记录不存在"));
 
             ParseService.EmbeddingEstimate embeddingEstimate = null;
-            try (io.minio.GetObjectResponse mergedFileStream = uploadService.getMergedFileStream(request.fileMd5())) {
-                embeddingEstimate = parseService.estimateEmbeddingUsage(mergedFileStream);
-                fileUpload.setEstimatedEmbeddingTokens(embeddingEstimate.estimatedTokens());
-                fileUpload.setEstimatedChunkCount(embeddingEstimate.estimatedChunkCount());
-                fileUploadRepository.save(fileUpload);
-                LogUtils.logBusiness(
-                        "MERGE_FILE",
-                        userId,
-                        "文档 Embedding 预估完成: fileMd5=%s, estimatedTokens=%d, estimatedChunkCount=%d",
-                        request.fileMd5(),
-                        embeddingEstimate.estimatedTokens(),
-                        embeddingEstimate.estimatedChunkCount()
-                );
-            } catch (Exception estimateException) {
-                LogUtils.logBusinessError(
-                        "MERGE_FILE",
-                        userId,
-                        "文档 Embedding 预估失败: fileMd5=%s, fileName=%s",
-                        estimateException,
-                        request.fileMd5(),
-                        request.fileName()
-                );
+            // Hosted PDF OCR belongs in the worker, never the synchronous merge/estimate request.
+            if (!parseService.skipsUploadEstimate(request.fileName())) {
+                try (io.minio.GetObjectResponse mergedFileStream = uploadService.getMergedFileStream(request.fileMd5())) {
+                    embeddingEstimate = parseService.estimateEmbeddingUsage(mergedFileStream);
+                    fileUpload.setEstimatedEmbeddingTokens(embeddingEstimate.estimatedTokens());
+                    fileUpload.setEstimatedChunkCount(embeddingEstimate.estimatedChunkCount());
+                    fileUploadRepository.save(fileUpload);
+                    LogUtils.logBusiness(
+                            "MERGE_FILE",
+                            userId,
+                            "文档 Embedding 预估完成: fileMd5=%s, estimatedTokens=%d, estimatedChunkCount=%d",
+                            request.fileMd5(),
+                            embeddingEstimate.estimatedTokens(),
+                            embeddingEstimate.estimatedChunkCount()
+                    );
+                } catch (Exception estimateException) {
+                    LogUtils.logBusinessError(
+                            "MERGE_FILE",
+                            userId,
+                            "文档 Embedding 预估失败: fileMd5=%s, fileName=%s",
+                            estimateException,
+                            request.fileMd5(),
+                            request.fileName()
+                    );
+                }
             }
 
-            // 发送任务到 Kafka，包含完整的权限信息
+            // 创建队列任务，包含完整的权限信息
             LogUtils.logBusiness("MERGE_FILE", userId, "创建文件处理任务: fileMd5=%s, fileName=%s, fileType=%s, orgTag=%s, isPublic=%s", 
                     request.fileMd5(), request.fileName(), fileType, fileUpload.getOrgTag(), fileUpload.isPublic());
             
@@ -397,10 +397,10 @@ public class UploadController {
                     userId
             );
 
-            // 状态改成待处理和待投递消息同一事务提交（outbox），提交后再投递 Kafka；投递失败由定时任务补发
+            // 状态改成待处理和待投递消息同一事务提交（outbox），提交后再投递消息队列；投递失败由定时任务补发
             fileProcessingOutboxService.enqueueVectorization(fileUpload, task, true);
-            LogUtils.logBusiness("MERGE_FILE", userId, "文件处理任务已提交: topic=%s, fileMd5=%s, fileName=%s, fileType=%s",
-                    kafkaConfig.getFileProcessingTopic(), request.fileMd5(), request.fileName(), fileType);
+            LogUtils.logBusiness("MERGE_FILE", userId, "文件处理任务已提交: fileMd5=%s, fileName=%s, fileType=%s",
+                    request.fileMd5(), request.fileName(), fileType);
 
             // 构建数据对象
             Map<String, Object> data = new HashMap<>();

@@ -1,6 +1,5 @@
 package com.yizhaoqi.smartpai.controller;
 
-import com.yizhaoqi.smartpai.config.KafkaConfig;
 import com.yizhaoqi.smartpai.model.FileUpload;
 import com.yizhaoqi.smartpai.model.OrganizationTag;
 import com.yizhaoqi.smartpai.repository.FileUploadRepository;
@@ -33,8 +32,6 @@ class UploadControllerTest {
     @Mock
     private FileProcessingOutboxService fileProcessingOutboxService;
 
-    @Mock
-    private KafkaConfig kafkaConfig;
 
     @Mock
     private UserService userService;
@@ -54,7 +51,6 @@ class UploadControllerTest {
     void setUp() {
         MockitoAnnotations.openMocks(this);
         uploadController = new UploadController(uploadService);
-        ReflectionTestUtils.setField(uploadController, "kafkaConfig", kafkaConfig);
         ReflectionTestUtils.setField(uploadController, "userService", userService);
         ReflectionTestUtils.setField(uploadController, "fileUploadRepository", fileUploadRepository);
         ReflectionTestUtils.setField(uploadController, "fileTypeValidationService", fileTypeValidationService);

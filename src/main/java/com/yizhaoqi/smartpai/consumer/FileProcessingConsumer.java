@@ -1,6 +1,5 @@
 package com.yizhaoqi.smartpai.consumer;
 
-import com.yizhaoqi.smartpai.config.KafkaConfig;
 import com.yizhaoqi.smartpai.exception.InsufficientBalanceException;
 import com.yizhaoqi.smartpai.model.FileProcessingTask;
 import com.yizhaoqi.smartpai.service.DocumentService;
@@ -15,7 +14,6 @@ import io.minio.errors.*;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
-import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Service;
 
 import java.io.*;
@@ -34,8 +32,6 @@ public class FileProcessingConsumer {
     private final DocumentService documentService;
     private final VectorizationLeaseService leaseService;
     private final UploadService uploadService;
-    @Autowired
-    private KafkaConfig kafkaConfig;
     @Autowired(required = false)
     private ApplicationEventPublisher eventPublisher;
 
@@ -54,16 +50,12 @@ public class FileProcessingConsumer {
         this.uploadService = uploadService;
     }
 
-    // id 供 FileProcessingListenerGate 在堆内存背压 / 索引切换时暂停、恢复消费
-    @KafkaListener(id = FileProcessingListenerGate.LISTENER_ID,
-            topics = "#{kafkaConfig.getFileProcessingTopic()}",
-            groupId = "#{kafkaConfig.getFileProcessingGroupId()}")
     public void processTask(FileProcessingTask task) {
         log.info("Received task: {}", task);
         log.info("文件权限信息: userId={}, orgTag={}, isPublic={}", 
                 task.getUserId(), task.getOrgTag(), task.isPublic());
 
-        // 认领：上传任务已完成直接跳过（Kafka 重复投递），已有消费者在处理且心跳未超时也跳过
+        // 认领：上传任务已完成直接跳过（消息重复投递），已有消费者在处理且心跳未超时也跳过
         Optional<VectorizationLease> claimed = leaseService.claim(task);
         if (claimed.isEmpty()) {
             return;
@@ -72,6 +64,7 @@ public class FileProcessingConsumer {
 
         try (InputStream fileStream = openSourceStream(task)) {
             // 先清理上一次处理留下的分块和索引，重复投递、中途失败重试都从干净状态重新解析，不会插入重复分块
+            vectorizationService.checkHostedWriteTarget();
             documentService.clearIndexedData(task.getFileMd5());
 
             parseService.parseAndSave(task.getFileMd5(), fileStream,
@@ -107,7 +100,7 @@ public class FileProcessingConsumer {
             }
             leaseService.fail(lease, e);
             log.error("Error processing task: {}", task, e);
-            // 抛出异常让 Kafka 的 DefaultErrorHandler 捕获并触发重试 / 死信
+            // 抛出异常，由当前消息适配器触发重试 / 死信
             throw new RuntimeException("Error processing task", e);
         }
     }
@@ -122,7 +115,7 @@ public class FileProcessingConsumer {
     }
 
     /**
-     * 通知冲突检测等后置任务。后置任务异步执行，这里任何异常都不能影响入库结果和 Kafka 提交。
+     * 通知冲突检测等后置任务。后置任务异步执行，这里任何异常都不能影响入库结果和 消息确认。
      */
     private void publishVectorized(String fileMd5) {
         if (eventPublisher == null) {

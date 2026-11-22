@@ -2,13 +2,12 @@ package com.yizhaoqi.smartpai.service.reliability;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yizhaoqi.smartpai.config.FileProcessingReliabilityProperties;
-import com.yizhaoqi.smartpai.config.KafkaConfig;
+import com.yizhaoqi.smartpai.queue.FileTaskPublisher;
 import com.yizhaoqi.smartpai.model.FileProcessingOutbox;
 import com.yizhaoqi.smartpai.model.FileProcessingTask;
 import com.yizhaoqi.smartpai.repository.FileProcessingOutboxRepository;
 import com.yizhaoqi.smartpai.repository.FileUploadRepository;
 import org.junit.jupiter.api.Test;
-import org.springframework.kafka.core.KafkaTemplate;
 
 import java.time.LocalDateTime;
 
@@ -25,11 +24,10 @@ import static org.mockito.Mockito.when;
 class FileProcessingOutboxServiceTest {
 
     private final FileProcessingOutboxRepository outboxRepository = mock(FileProcessingOutboxRepository.class);
-    @SuppressWarnings("unchecked")
-    private final KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
+    private final FileTaskPublisher publisher = mock(FileTaskPublisher.class);
     private final FileProcessingReliabilityProperties properties = new FileProcessingReliabilityProperties();
     private final FileProcessingOutboxService service = new FileProcessingOutboxService(
-            outboxRepository, mock(FileUploadRepository.class), kafkaTemplate, mock(KafkaConfig.class),
+            outboxRepository, mock(FileUploadRepository.class), publisher,
             new ObjectMapper(), properties, Runnable::run, mock(DocumentStatusNotifier.class));
 
     @Test
@@ -38,14 +36,13 @@ class FileProcessingOutboxServiceTest {
         when(outboxRepository.claim(eq(1L), eq(outbox.getNextAttemptAt()), any())).thenReturn(0);
 
         assertFalse(service.dispatch(outbox));
-        verify(kafkaTemplate, never()).executeInTransaction(any());
+        org.mockito.Mockito.verifyNoInteractions(publisher);
     }
 
     @Test
     void sendSuccessMarksSent() throws Exception {
         FileProcessingOutbox outbox = pending();
         when(outboxRepository.claim(eq(1L), eq(outbox.getNextAttemptAt()), any())).thenReturn(1);
-        when(kafkaTemplate.executeInTransaction(any())).thenReturn(null);
 
         assertTrue(service.dispatch(outbox));
         verify(outboxRepository).markSent(eq(1L), any());
@@ -55,7 +52,7 @@ class FileProcessingOutboxServiceTest {
     void sendFailureSchedulesRetryWithBackoff() throws Exception {
         FileProcessingOutbox outbox = pending();
         when(outboxRepository.claim(eq(1L), eq(outbox.getNextAttemptAt()), any())).thenReturn(1);
-        when(kafkaTemplate.executeInTransaction(any())).thenThrow(new IllegalStateException("broker down"));
+        org.mockito.Mockito.doThrow(new IllegalStateException("broker down")).when(publisher).send(eq(1L), any(), anyLong());
 
         LocalDateTime before = LocalDateTime.now();
         assertFalse(service.dispatch(outbox));

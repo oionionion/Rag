@@ -1,9 +1,8 @@
 package com.yizhaoqi.smartpai.client;
 
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
-import org.springframework.beans.factory.annotation.Value;
+import com.yizhaoqi.smartpai.client.resilience.ModelWebClientFactory;
 import org.springframework.web.reactive.function.client.WebClient;
 import java.util.List;
 import java.util.Map;
@@ -29,31 +28,16 @@ import reactor.core.Disposable;
 @Service
 public class DeepSeekClient {
 
-    private final WebClient webClient;
-    private final String apiKey;
-    private final String model;
+    private final ModelWebClientFactory clientFactory;
     private final AiProperties aiProperties;
     private final UsageQuotaService usageQuotaService;
     private final ModelProviderConfigService modelProviderConfigService;
     private final ObjectMapper objectMapper;
     private static final Logger logger = LoggerFactory.getLogger(DeepSeekClient.class);
     
-    public DeepSeekClient(@Value("${deepseek.api.url}") String apiUrl,
-                         @Value("${deepseek.api.key}") String apiKey,
-                         @Value("${deepseek.api.model}") String model,
-                         AiProperties aiProperties,
-                         UsageQuotaService usageQuotaService,
-                         ModelProviderConfigService modelProviderConfigService) {
-        WebClient.Builder builder = WebClient.builder().baseUrl(apiUrl);
-        
-        // 只有当 API key 不为空时才添加 Authorization header
-        if (apiKey != null && !apiKey.trim().isEmpty()) {
-            builder.defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey);
-        }
-        
-        this.webClient = builder.build();
-        this.apiKey = apiKey;
-        this.model = model;
+    public DeepSeekClient(ModelWebClientFactory clientFactory, AiProperties aiProperties,
+                          UsageQuotaService usageQuotaService, ModelProviderConfigService modelProviderConfigService) {
+        this.clientFactory = clientFactory;
         this.aiProperties = aiProperties;
         this.usageQuotaService = usageQuotaService;
         this.modelProviderConfigService = modelProviderConfigService;
@@ -67,7 +51,8 @@ public class DeepSeekClient {
                              Consumer<String> onChunk,
                              Consumer<Throwable> onError) {
         
-        Map<String, Object> request = buildRequest(userMessage, context, history);
+        ChatEndpoint endpoint = resolveChatEndpoint();
+        Map<String, Object> request = buildRequest(endpoint.model(), userMessage, context, history);
         @SuppressWarnings("unchecked")
         List<Map<String, String>> messages = (List<Map<String, String>>) request.get("messages");
         int estimatedPromptTokens = usageQuotaService.estimateChatTokens(messages);
@@ -79,7 +64,7 @@ public class DeepSeekClient {
         StreamUsageTracker usageTracker = new StreamUsageTracker(reservation, estimatedPromptTokens);
         
         try {
-            webClient.post()
+            endpoint.webClient().post()
                     .uri("/chat/completions")
                     .contentType(MediaType.APPLICATION_JSON)
                     .bodyValue(request)
@@ -128,7 +113,7 @@ public class DeepSeekClient {
         StreamUsageTracker usageTracker = null;
 
         try {
-            SummaryEndpoint summaryEndpoint = resolveSummaryEndpoint();
+            ChatEndpoint summaryEndpoint = resolveChatEndpoint();
             Map<String, Object> request = new HashMap<>();
             request.put("model", summaryEndpoint.model());
             request.put("messages", messages);
@@ -158,7 +143,7 @@ public class DeepSeekClient {
         }
     }
 
-    private String executeSummaryStream(SummaryEndpoint summaryEndpoint,
+    private String executeSummaryStream(ChatEndpoint summaryEndpoint,
                                         Map<String, Object> request,
                                         StreamUsageTracker usageTracker,
                                         Consumer<String> onChunk) {
@@ -230,27 +215,17 @@ public class DeepSeekClient {
         }
     }
 
-    private SummaryEndpoint resolveSummaryEndpoint() {
-        try {
-            ModelProviderConfigService.ActiveProviderView provider =
-                    modelProviderConfigService.getActiveProvider(ModelProviderConfigService.SCOPE_LLM);
-            WebClient.Builder builder = WebClient.builder()
-                    .baseUrl(ModelProviderConfigService.normalizeOpenAiCompatibleBaseUrl(provider.apiBaseUrl()));
-            if (provider.apiKey() != null && !provider.apiKey().isBlank()) {
-                builder.defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + provider.apiKey());
-            }
-            return new SummaryEndpoint(builder.build(), provider.model(), provider.provider());
-        } catch (Exception exception) {
-            logger.warn("无法读取活动 LLM Provider，generate_summary 内部摘要回退到 deepseek.* 配置: {}", exception.getMessage());
-            return new SummaryEndpoint(webClient, model, "deepseek");
-        }
+    private ChatEndpoint resolveChatEndpoint() {
+        var provider = modelProviderConfigService.getActiveProvider(ModelProviderConfigService.SCOPE_LLM);
+        return new ChatEndpoint(clientFactory.clientFor(ModelProviderConfigService.SCOPE_LLM, provider),
+                provider.model(), provider.provider());
     }
-    
-    private Map<String, Object> buildRequest(String userMessage, 
+
+    private Map<String, Object> buildRequest(String model, String userMessage,
                                            String context,
                                            List<Map<String, String>> history) {
-        logger.info("构建请求，用户消息：{}，上下文长度：{}，历史消息数：{}", 
-                   userMessage, 
+        logger.info("构建请求，用户消息长度：{}，上下文长度：{}，历史消息数：{}",
+                   userMessage == null ? 0 : userMessage.length(),
                    context != null ? context.length() : 0, 
                    history != null ? history.size() : 0);
         
@@ -355,7 +330,7 @@ public class DeepSeekClient {
         return text.substring(0, maxChars) + "...";
     }
 
-    private record SummaryEndpoint(WebClient webClient, String model, String provider) {
+    private record ChatEndpoint(WebClient webClient, String model, String provider) {
     }
     
     private List<Map<String, String>> buildMessages(String userMessage,
@@ -433,7 +408,7 @@ public class DeepSeekClient {
                 }
             }
         } catch (Exception e) {
-            logger.error("处理数据块时出错: {}", e.getMessage(), e);
+            logger.warn("聊天流数据块格式错误: {}", e.getClass().getSimpleName());
         }
     }
 

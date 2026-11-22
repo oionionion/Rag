@@ -2,6 +2,7 @@ package com.yizhaoqi.smartpai.service;
 
 import com.yizhaoqi.smartpai.model.DocumentVector;
 import com.yizhaoqi.smartpai.repository.DocumentVectorRepository;
+import com.yizhaoqi.smartpai.service.parse.HostedPdfOcr;
 import com.yizhaoqi.smartpai.service.parse.ParseConcurrencyLimiter;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -63,6 +64,9 @@ public class ParseService {
     // 并发解析闸门；堆内存超阈值时的背压由 FileProcessingBackpressureMonitor 暂停 Kafka 消费完成
     @Autowired
     private ParseConcurrencyLimiter parseConcurrencyLimiter = ParseConcurrencyLimiter.unbounded();
+
+    @Autowired
+    private HostedPdfOcr hostedPdfOcr;
 
     @Value("${file.parsing.pdf.engine:liteparse}")
     private String pdfParsingEngine;
@@ -128,7 +132,7 @@ public class ParseService {
              BufferedInputStream bufferedStream = new BufferedInputStream(fileStream, bufferSize)) {
             if (isPdfDocument(bufferedStream)) {
                 parsePdfAndSave(fileMd5, bufferedStream, userId, orgTag, isPublic);
-                logger.info("PDF 文件 LiteParse 页级解析和入库完成，fileMd5: {}", fileMd5);
+                logger.info("PDF 文件页级解析和入库完成，fileMd5: {}", fileMd5);
                 return;
             }
 
@@ -158,11 +162,21 @@ public class ParseService {
         parseAndSave(fileMd5, fileStream, "unknown", "DEFAULT", false);
     }
 
+    private boolean usesHostedPdfOcr() {
+        return "hosted-api".equalsIgnoreCase(pdfParsingEngine);
+    }
+
+    /** Filename preflight only; the stream-level PDF signature check remains authoritative. */
+    public boolean skipsUploadEstimate(String fileName) {
+        return usesHostedPdfOcr() && fileName != null && fileName.toLowerCase(java.util.Locale.ROOT).endsWith(".pdf");
+    }
+
     public EmbeddingEstimate estimateEmbeddingUsage(InputStream fileStream) throws IOException, TikaException {
         logger.info("开始估算文档 Embedding Token");
         try (ParseConcurrencyLimiter.Permit ignored = parseConcurrencyLimiter.acquire("estimate");
              BufferedInputStream bufferedStream = new BufferedInputStream(fileStream, bufferSize)) {
             if (isPdfDocument(bufferedStream)) {
+                if (usesHostedPdfOcr()) throw new IOException("Hosted OCR excluded from synchronous estimate");
                 return estimatePdfEmbeddingUsage(bufferedStream);
             }
 
@@ -281,6 +295,11 @@ public class ParseService {
      */
     private int saveChildChunks(String fileMd5, List<String> chunks,
             String userId, String orgTag, boolean isPublic, int startingChunkId, Integer pageNumber) {
+        return saveChildChunks(fileMd5, chunks, userId, orgTag, isPublic, startingChunkId, pageNumber, null);
+    }
+
+    private int saveChildChunks(String fileMd5, List<String> chunks, String userId, String orgTag,
+            boolean isPublic, int startingChunkId, Integer pageNumber, String sourceAnchor) {
         int currentChunkId = startingChunkId;
         for (String chunk : chunks) {
             currentChunkId++;
@@ -289,7 +308,7 @@ public class ParseService {
             vector.setChunkId(currentChunkId);
             vector.setTextContent(chunk);
             vector.setPageNumber(pageNumber);
-            vector.setAnchorText(buildAnchorText(chunk));
+            vector.setAnchorText(buildAnchorText(sourceAnchor == null ? chunk : sourceAnchor));
             vector.setUserId(userId);
             vector.setOrgTag(orgTag);
             vector.setPublic(isPublic);
@@ -300,6 +319,21 @@ public class ParseService {
     }
 
     private void parsePdfAndSave(String fileMd5, InputStream fileStream, String userId, String orgTag, boolean isPublic) throws IOException {
+        if (usesHostedPdfOcr()) {
+            var blocks = hostedPdfOcr.readBlocks(fileStream);
+            // Do not write a partial document or split a wide row away from its column context.
+            for (var block : blocks) {
+                if (block.rowAnchor() != null && block.text().length() > chunkSize) {
+                    throw new IOException("PDF table row exceeds chunk budget on page " + block.pageNumber());
+                }
+            }
+            int saved = 0;
+            for (var block : blocks) {
+                var chunks = block.rowAnchor() == null ? splitTextIntoChunksWithSemantics(block.text(), chunkSize) : List.of(block.text());
+                saved = saveChildChunks(fileMd5, chunks, userId, orgTag, isPublic, saved, block.pageNumber(), block.rowAnchor());
+            }
+            return;
+        }
         List<LiteParsePage> pages = parsePdfWithLiteParse(fileStream);
         int savedChunkCount = 0;
 

@@ -2,7 +2,7 @@ package com.yizhaoqi.smartpai.service.reliability;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yizhaoqi.smartpai.config.FileProcessingReliabilityProperties;
-import com.yizhaoqi.smartpai.config.KafkaConfig;
+import com.yizhaoqi.smartpai.queue.FileTaskPublisher;
 import com.yizhaoqi.smartpai.model.FileProcessingOutbox;
 import com.yizhaoqi.smartpai.model.FileProcessingTask;
 import com.yizhaoqi.smartpai.model.FileUpload;
@@ -12,7 +12,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.data.domain.PageRequest;
-import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -24,12 +23,11 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ThreadLocalRandom;
-import java.util.concurrent.TimeUnit;
 
 /**
  * 文件处理任务的 outbox 投递。
  * <p>
- * 改文件状态和写待投递消息放在同一个数据库事务里，事务提交后异步投递 Kafka；
+ * 改文件状态和写待投递消息放在同一个数据库事务里，事务提交后异步投递到消息队列；
  * 投递失败或进程在提交后崩溃，消息仍在表里，定时任务按指数退避补发。投递是至少一次，消费端靠认领和完成状态去重
  */
 @Service
@@ -40,8 +38,7 @@ public class FileProcessingOutboxService {
 
     private final FileProcessingOutboxRepository outboxRepository;
     private final FileUploadRepository fileUploadRepository;
-    private final KafkaTemplate<String, Object> kafkaTemplate;
-    private final KafkaConfig kafkaConfig;
+    private final FileTaskPublisher publisher;
     private final ObjectMapper objectMapper;
     private final FileProcessingReliabilityProperties properties;
     private final Executor dispatchExecutor;
@@ -49,16 +46,14 @@ public class FileProcessingOutboxService {
 
     public FileProcessingOutboxService(FileProcessingOutboxRepository outboxRepository,
                                        FileUploadRepository fileUploadRepository,
-                                       KafkaTemplate<String, Object> kafkaTemplate,
-                                       KafkaConfig kafkaConfig,
+                                       FileTaskPublisher publisher,
                                        ObjectMapper objectMapper,
                                        FileProcessingReliabilityProperties properties,
                                        @Qualifier("outboxDispatchExecutor") Executor dispatchExecutor,
                                        DocumentStatusNotifier statusNotifier) {
         this.outboxRepository = outboxRepository;
         this.fileUploadRepository = fileUploadRepository;
-        this.kafkaTemplate = kafkaTemplate;
-        this.kafkaConfig = kafkaConfig;
+        this.publisher = publisher;
         this.objectMapper = objectMapper;
         this.properties = properties;
         this.dispatchExecutor = dispatchExecutor;
@@ -143,18 +138,7 @@ public class FileProcessingOutboxService {
         try {
             FileProcessingTask task = objectMapper.readValue(outbox.getPayload(), FileProcessingTask.class);
             long timeoutSeconds = Math.max(properties.getOutbox().getSendTimeoutSeconds(), 1L);
-            // 以 fileMd5 作为消息 key：同一个文件的任务落在同一分区，按投递顺序处理
-            kafkaTemplate.executeInTransaction(operations -> {
-                try {
-                    return operations.send(kafkaConfig.getFileProcessingTopic(), task.getFileMd5(), task)
-                            .get(timeoutSeconds, TimeUnit.SECONDS);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new IllegalStateException("等待 Kafka 确认被中断", e);
-                } catch (Exception e) {
-                    throw new IllegalStateException("Kafka 发送失败: " + e.getMessage(), e);
-                }
-            });
+            publisher.send(outbox.getId(), task, timeoutSeconds);
             outboxRepository.markSent(outbox.getId(), now());
             logger.info("文件处理任务已投递: outboxId={}, fileMd5={}, taskType={}", outbox.getId(), outbox.getFileMd5(), outbox.getTaskType());
             return true;
@@ -163,10 +147,10 @@ public class FileProcessingOutboxService {
             LocalDateTime nextAttemptAt = now().plusSeconds(backoffSeconds(attempts));
             outboxRepository.markAttemptFailed(outbox.getId(), nextAttemptAt, truncate(e.getMessage()));
             if (attempts >= ALERT_ATTEMPTS) {
-                logger.error("[ALERT] 文件处理任务多次投递 Kafka 失败: outboxId={}, fileMd5={}, attempts={}, nextAttemptAt={}, error={}",
+                logger.error("[ALERT] 文件处理任务多次投递到消息队列失败: outboxId={}, fileMd5={}, attempts={}, nextAttemptAt={}, error={}",
                         outbox.getId(), outbox.getFileMd5(), attempts, nextAttemptAt, e.getMessage());
             } else {
-                logger.warn("文件处理任务投递 Kafka 失败，稍后补发: outboxId={}, fileMd5={}, attempts={}, nextAttemptAt={}, error={}",
+                logger.warn("文件处理任务投递到消息队列失败，稍后补发: outboxId={}, fileMd5={}, attempts={}, nextAttemptAt={}, error={}",
                         outbox.getId(), outbox.getFileMd5(), attempts, nextAttemptAt, e.getMessage());
             }
             return false;

@@ -56,11 +56,24 @@ public class FileProcessingListenerGate {
             logger.info("解除暂停原因 {}，但仍有其他原因保持暂停: {}", reason, pauseReasons);
             return;
         }
+        notifyAll();
         MessageListenerContainer container = container();
         if (container != null) {
             container.resume();
         }
         logger.info("恢复文件处理 Kafka 消费: reason={}", reason);
+    }
+
+    private boolean rocketDeliveriesStopped;
+
+    public synchronized boolean awaitRunning() throws InterruptedException {
+        while (!rocketDeliveriesStopped && !pauseReasons.isEmpty()) wait();
+        return !rocketDeliveriesStopped;
+    }
+
+    public synchronized void stopRocketDeliveries() {
+        rocketDeliveriesStopped = true;
+        notifyAll();
     }
 
     public synchronized boolean isPaused() {

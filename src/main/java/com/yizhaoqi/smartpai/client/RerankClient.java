@@ -10,7 +10,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
-import org.springframework.web.reactive.function.client.WebClient;
+import reactor.netty.http.client.HttpClient;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -48,25 +48,29 @@ public class RerankClient {
             return List.of();
         }
         HybridSearchProperties.Rerank cfg = properties.getRerank();
+        boolean flat = "flat".equals(cfg.getProtocol());
+        if (!flat && !"dashscope".equals(cfg.getProtocol())) throw new IllegalArgumentException("Unknown rerank protocol");
+        if (cfg.getModel() == null || cfg.getModel().isBlank()) throw new IllegalStateException("未配置 rerank 模型");
+        var endpoint = ModelEndpoint.requireHttp(cfg.getUrl());
         String apiKey = resolveApiKey();
         if (apiKey == null || apiKey.isBlank()) {
-            throw new IllegalStateException("未配置 rerank API Key（search.hybrid.rerank.api-key），且激活的 embedding provider 不是阿里云");
+            throw new IllegalStateException("未配置可用于此地址的 rerank API Key（search.hybrid.rerank.api-key）");
         }
 
-        Map<String, Object> body = Map.of(
+        Map<String, Object> body = flat ? Map.of("model", cfg.getModel(), "query", query, "documents", documents, "top_n", documents.size()) : Map.of(
                 "model", cfg.getModel(),
                 "input", Map.of("query", query, "documents", documents),
                 "parameters", Map.of("return_documents", false, "top_n", documents.size())
         );
 
         long start = System.currentTimeMillis();
-        String response = WebClient.builder()
+        String response = ModelEndpoint.clientBuilder(HttpClient.create())
                 .defaultHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
                 .defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey)
                 .codecs(configurer -> configurer.defaultCodecs().maxInMemorySize(4 * 1024 * 1024))
                 .build()
                 .post()
-                .uri(cfg.getUrl())
+                .uri(endpoint)
                 .bodyValue(body)
                 .retrieve()
                 .bodyToMono(String.class)
@@ -80,9 +84,10 @@ public class RerankClient {
 
     List<RerankHit> parseResponse(String response, int documentCount) {
         try {
-            JsonNode results = objectMapper.readTree(response).path("output").path("results");
+            JsonNode root = objectMapper.readTree(response);
+            JsonNode results = ("flat".equals(properties.getRerank().getProtocol()) ? root : root.path("output")).path("results");
             if (!results.isArray()) {
-                throw new IllegalStateException("rerank 响应缺少 output.results");
+                throw new IllegalStateException("rerank 响应缺少当前协议要求的 results 数组");
             }
             // top_n 等于候选数，每个候选都应有一个分数。缺少分数时由上层按 RRF 降级。
             if (results.size() != documentCount) {
@@ -113,18 +118,21 @@ public class RerankClient {
         } catch (IllegalStateException e) {
             throw e;
         } catch (Exception e) {
-            throw new IllegalStateException("解析 rerank 响应失败: " + e.getMessage(), e);
+            throw new IllegalStateException("rerank 响应不是有效的 JSON");
         }
     }
 
-    private String resolveApiKey() {
+    String resolveApiKey() {
         String configured = properties.getRerank().getApiKey();
         if (configured != null && !configured.isBlank()) {
             return configured;
         }
-        ModelProviderConfigService.ActiveProviderView embedding =
-                modelProviderConfigService.getActiveProvider(ModelProviderConfigService.SCOPE_EMBEDDING);
-        return DASHSCOPE_PROVIDER.equals(embedding.provider()) ? embedding.apiKey() : null;
+        String official = "https://dashscope.aliyuncs.com";
+        if (!properties.getRerank().isReuseDashscopeEmbeddingKey() || !"dashscope".equals(properties.getRerank().getProtocol())
+                || !ModelEndpoint.sameOrigin(official, properties.getRerank().getUrl())) return null;
+        var embedding = modelProviderConfigService.getActiveProvider(ModelProviderConfigService.SCOPE_EMBEDDING);
+        return DASHSCOPE_PROVIDER.equals(embedding.provider()) && ModelEndpoint.sameOrigin(official, embedding.apiBaseUrl())
+                ? embedding.apiKey() : null;
     }
 
     public record RerankHit(int index, double score) {

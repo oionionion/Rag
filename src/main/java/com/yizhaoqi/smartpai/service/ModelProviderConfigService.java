@@ -1,5 +1,8 @@
 package com.yizhaoqi.smartpai.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.yizhaoqi.smartpai.client.EmbeddingProtocol;
+import com.yizhaoqi.smartpai.client.ModelEndpoint;
 import com.yizhaoqi.smartpai.exception.CustomException;
 import com.yizhaoqi.smartpai.model.ModelProviderConfig;
 import com.yizhaoqi.smartpai.repository.ModelProviderConfigRepository;
@@ -11,6 +14,9 @@ import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
+
+import reactor.netty.http.client.HttpClient;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -28,6 +34,8 @@ public class ModelProviderConfigService {
     public static final String SCOPE_LLM = "llm";
     public static final String SCOPE_EMBEDDING = "embedding";
     public static final String API_STYLE_OPENAI = "openai-compatible";
+    private static final String HOSTED = "hosted";
+    private static final ObjectMapper JSON = new ObjectMapper();
     private static final String CHAT_COMPLETIONS_PATH = "/chat/completions";
     private static final String EMBEDDINGS_PATH = "/embeddings";
 
@@ -56,6 +64,27 @@ public class ModelProviderConfigService {
     @Value("${embedding.api.dimension:2048}")
     private Integer embeddingDimension;
 
+    @Value("${docmind.models.hosted-only:false}")
+    private boolean hostedOnly;
+    @Value("${knowledge.bootstrap.enabled:true}")
+    private boolean knowledgeBootstrapEnabled;
+    @Value("${docmind.models.chat.url:}")
+    private String hostedChatUrl;
+    @Value("${docmind.models.chat.model:}")
+    private String hostedChatModel;
+    @Value("${docmind.models.chat.api-key:}")
+    private String hostedChatKey;
+    @Value("${docmind.models.embedding.url:}")
+    private String hostedEmbeddingUrl;
+    @Value("${docmind.models.embedding.model:}")
+    private String hostedEmbeddingModel;
+    @Value("${docmind.models.embedding.dimension:1024}")
+    private Integer hostedEmbeddingDimension;
+    @Value("${docmind.models.embedding.api-key:}")
+    private String hostedEmbeddingKey;
+    @Value("${embedding.api.send-dimensions:#{null}}")
+    private Boolean sendDimensions;
+
     public ModelProviderConfigService(ModelProviderConfigRepository repository, SecretCryptoService secretCryptoService) {
         this.repository = repository;
         this.secretCryptoService = secretCryptoService;
@@ -64,6 +93,9 @@ public class ModelProviderConfigService {
 
     @PostConstruct
     public void loadPersistedConfigs() {
+        if (hostedOnly && knowledgeBootstrapEnabled) {
+            throw new IllegalStateException("托管模式要求 knowledge.bootstrap.enabled=false；请移除高优先级的启动导入覆盖");
+        }
         reloadSettings();
     }
 
@@ -74,9 +106,9 @@ public class ModelProviderConfigService {
     public ActiveProviderView getActiveProvider(String scope) {
         ScopeSettingsView settings = resolveScope(scope, currentSettings);
         return settings.providers().stream()
-                .filter(ProviderConfigView::active)
+                .filter(provider -> provider.provider().equals(settings.activeProvider()))
                 .findFirst()
-                .map(provider -> toActiveProvider(scope, provider))
+                .map(provider -> toActiveProvider(settings.scope(), provider))
                 .orElseThrow(() -> new CustomException("未找到激活的模型配置: " + scope, HttpStatus.INTERNAL_SERVER_ERROR));
     }
 
@@ -86,6 +118,7 @@ public class ModelProviderConfigService {
      */
     public List<ActiveProviderView> getLlmFailoverChain(List<String> preferredBackups) {
         ActiveProviderView active = getActiveProvider(SCOPE_LLM);
+        if (hostedOnly) return List.of(active);
         List<ActiveProviderView> chain = new ArrayList<>();
         chain.add(active);
 
@@ -117,13 +150,16 @@ public class ModelProviderConfigService {
     public ActiveProviderView getProvider(String scope, String providerCode) {
         ScopeSettingsView settings = resolveScope(scope, currentSettings);
         String normalized = normalizeProvider(providerCode);
-        return settings.providers().stream()
+        ActiveProviderView result = settings.providers().stream()
                 .filter(provider -> provider.provider().equals(normalized))
                 .findFirst()
-                .map(provider -> toActiveProvider(scope, provider))
+                .map(provider -> toActiveProvider(settings.scope(), provider))
                 .orElseThrow(() -> new CustomException("未找到模型配置: " + scope + "/" + providerCode, HttpStatus.BAD_REQUEST));
+        if (hostedOnly && SCOPE_EMBEDDING.equals(settings.scope()) && HOSTED.equals(normalized)) checkEmbeddingTarget(result);
+        return result;
     }
 
+    @Transactional
     public synchronized ScopeSettingsView updateScope(String scope, UpdateScopeRequest request, String updatedBy) {
         return applyScopeUpdate(scope, request, updatedBy, false);
     }
@@ -132,6 +168,7 @@ public class ModelProviderConfigService {
      * 新索引已用目标模型重建并切换别名后，同步切换激活的 embedding provider，
      * 保证查询向量与索引向量来自同一个模型。只能由索引重建 / 回滚流程调用。
      */
+    @Transactional
     public synchronized ScopeSettingsView activateEmbeddingProviderAfterReindex(String providerCode, String updatedBy) {
         ScopeSettingsView existing = resolveScope(SCOPE_EMBEDDING, currentSettings);
         List<ProviderUpsertRequest> providers = existing.providers().stream()
@@ -142,15 +179,19 @@ public class ModelProviderConfigService {
 
     private ScopeSettingsView applyScopeUpdate(String scope, UpdateScopeRequest request, String updatedBy, boolean reindexCompleted) {
         String normalizedScope = normalizeScope(scope);
+        if (hostedOnly && SCOPE_LLM.equals(normalizedScope)) {
+            throw new CustomException("托管聊天路由由部署配置管理", HttpStatus.CONFLICT);
+        }
         validateUpdateRequest(normalizedScope, request);
 
         ScopeSettingsView existingScope = resolveScope(normalizedScope, currentSettings);
         Map<String, ProviderConfigView> existingMap = toProviderMap(existingScope.providers());
+        String requestedActive = normalizeProvider(request.activeProvider());
         String currentActiveProvider = existingScope.activeProvider();
         ProviderConfigView currentActiveConfig = existingMap.get(currentActiveProvider);
 
-        if (!reindexCompleted && SCOPE_EMBEDDING.equals(normalizedScope) && !Objects.equals(request.activeProvider(), currentActiveProvider)) {
-            ProviderUpsertRequest target = findProviderRequest(request.providers(), request.activeProvider());
+        if (!reindexCompleted && SCOPE_EMBEDDING.equals(normalizedScope)) {
+            ProviderUpsertRequest target = findProviderRequest(request.providers(), requestedActive);
             if (target != null && currentActiveConfig != null && requiresEmbeddingReindex(currentActiveConfig, target)) {
                 throw new CustomException("Embedding 模型切换需要重嵌入任务：请先保存目标 provider 配置，再调用 POST /api/v1/admin/knowledge-index/rebuild 重建索引，完成后会自动切换", HttpStatus.CONFLICT);
             }
@@ -169,6 +210,13 @@ public class ModelProviderConfigService {
                 throw new CustomException("不支持的 provider: " + provider, HttpStatus.BAD_REQUEST);
             }
 
+            if (hostedOnly && HOSTED.equals(provider) && hasValue(item.apiKey())) {
+                throw new CustomException("托管凭据由部署配置管理", HttpStatus.BAD_REQUEST);
+            }
+            if (!hasValue(item.apiKey()) && fallback.hasApiKey() && !HOSTED.equals(provider)
+                    && !ModelEndpoint.sameOrigin(item.apiBaseUrl(), fallback.apiBaseUrl())) {
+                throw new CustomException("跨来源修改模型地址必须提供新凭据", HttpStatus.BAD_REQUEST);
+            }
             ModelProviderConfig entity = persistedMap.getOrDefault(provider, new ModelProviderConfig());
             entity.setConfigScope(normalizedScope);
             entity.setProviderCode(provider);
@@ -181,7 +229,7 @@ public class ModelProviderConfigService {
                     ? Optional.ofNullable(item.dimension()).orElse(fallback.dimension())
                     : null);
             entity.setEnabled(item.enabled() == null ? fallback.enabled() : item.enabled());
-            entity.setActive(provider.equals(request.activeProvider()));
+            entity.setActive(provider.equals(requestedActive));
             entity.setUpdatedBy(updatedBy);
             entity.setApiKeyCiphertext(resolveCiphertext(normalizedScope, item.apiKey(), fallback));
             repository.save(entity);
@@ -189,7 +237,7 @@ public class ModelProviderConfigService {
         }
 
         for (ModelProviderConfig entity : persistedMap.values()) {
-            boolean shouldBeActive = entity.getProviderCode().equals(request.activeProvider());
+            boolean shouldBeActive = entity.getProviderCode().equals(requestedActive);
             if (entity.isActive() != shouldBeActive) {
                 entity.setActive(shouldBeActive);
                 entity.setUpdatedBy(updatedBy);
@@ -208,11 +256,11 @@ public class ModelProviderConfigService {
         long startAt = System.currentTimeMillis();
         String provider = normalizeOptionalProvider(request.provider());
         try {
-            WebClient.Builder builder = WebClient.builder()
+            WebClient.Builder builder = ModelEndpoint.clientBuilder(HttpClient.create())
                     .baseUrl(normalizeOpenAiCompatibleBaseUrl(request.apiBaseUrl()))
                     .defaultHeader("Content-Type", MediaType.APPLICATION_JSON_VALUE);
 
-            String apiKey = resolveConnectionTestApiKey(normalizedScope, provider, request.apiKey());
+            String apiKey = resolveConnectionTestApiKey(normalizedScope, provider, request);
             if (apiKey != null && !apiKey.isBlank()) {
                 builder.defaultHeader("Authorization", "Bearer " + apiKey);
             }
@@ -232,19 +280,10 @@ public class ModelProviderConfigService {
                         .bodyToMono(String.class)
                         .block(Duration.ofSeconds(8));
             } else {
-                Map<String, Object> payload = new LinkedHashMap<>();
-                payload.put("model", request.model());
-                payload.put("input", List.of("ping"));
-                payload.put("encoding_format", "float");
-                if (request.dimension() != null) {
-                    payload.put("dimension", request.dimension());
-                }
-                client.post()
-                        .uri("/embeddings")
-                        .bodyValue(payload)
-                        .retrieve()
-                        .bodyToMono(String.class)
+                var payload = EmbeddingProtocol.request(request.model(), List.of("ping"), request.dimension(), sendDimensions);
+                String response = client.post().uri(EMBEDDINGS_PATH).bodyValue(payload).retrieve().bodyToMono(String.class)
                         .block(Duration.ofSeconds(8));
+                EmbeddingProtocol.vectors(JSON.readTree(response), 1, request.dimension());
             }
 
             return new ConnectivityTestView(true, "连接成功", System.currentTimeMillis() - startAt);
@@ -275,11 +314,22 @@ public class ModelProviderConfigService {
                         new ProviderConfigView("zhipu", "智谱AI", API_STYLE_OPENAI, "https://open.bigmodel.cn/api/paas/v4", "embedding-3", 2048, true, false, false, "")
                 )
         );
+        if (hostedOnly) {
+            llm = new ScopeSettingsView(SCOPE_LLM, HOSTED, List.of(new ProviderConfigView(HOSTED, "托管聊天",
+                    API_STYLE_OPENAI, hostedChatUrl, hostedChatModel, null, true, true, hasValue(hostedChatKey),
+                    hasValue(hostedChatKey) ? "****" : "")));
+            // Keep the old space active until the reindex service commits its alias/provider switch.
+            var candidates = new ArrayList<>(embedding.providers());
+            candidates.add(new ProviderConfigView(HOSTED, "托管向量", API_STYLE_OPENAI, hostedEmbeddingUrl,
+                    hostedEmbeddingModel, hostedEmbeddingDimension, true, false, hasValue(hostedEmbeddingKey),
+                    hasValue(hostedEmbeddingKey) ? "****" : ""));
+            embedding = new ScopeSettingsView(SCOPE_EMBEDDING, embedding.activeProvider(), List.copyOf(candidates));
+        }
         return new ModelProviderSettingsView(llm, embedding);
     }
 
     private ModelProviderSettingsView mergeOverrides(ModelProviderSettingsView defaults, List<ModelProviderConfig> configs) {
-        ScopeSettingsView llm = mergeScope(defaults.llm(), configs);
+        ScopeSettingsView llm = hostedOnly ? defaults.llm() : mergeScope(defaults.llm(), configs);
         ScopeSettingsView embedding = mergeScope(defaults.embedding(), configs);
         return new ModelProviderSettingsView(llm, embedding);
     }
@@ -295,10 +345,14 @@ public class ModelProviderConfigService {
 
             ProviderConfigView fallback = merged.get(config.getProviderCode());
             if (fallback == null) {
+                if (HOSTED.equals(config.getProviderCode()) && config.isActive()) {
+                    throw new IllegalStateException("请先回滚托管索引和活动 provider，再停用托管配置");
+                }
                 continue;
             }
 
-            String decryptedApiKey = secretCryptoService.decrypt(config.getApiKeyCiphertext());
+            boolean envManaged = hostedOnly && HOSTED.equals(config.getProviderCode());
+            String decryptedApiKey = envManaged ? hostedEmbeddingKey : secretCryptoService.decrypt(config.getApiKeyCiphertext());
             merged.put(config.getProviderCode(), new ProviderConfigView(
                     config.getProviderCode(),
                     config.getDisplayName(),
@@ -309,7 +363,7 @@ public class ModelProviderConfigService {
                     config.isEnabled(),
                     config.isActive(),
                     hasValue(decryptedApiKey),
-                    secretCryptoService.mask(decryptedApiKey)
+                    envManaged && hasValue(decryptedApiKey) ? "****" : secretCryptoService.mask(decryptedApiKey)
             ));
 
             if (config.isActive()) {
@@ -317,32 +371,58 @@ public class ModelProviderConfigService {
             }
         }
 
-        List<ProviderConfigView> providers = new ArrayList<>(merged.values());
+        List<ProviderConfigView> providers = new ArrayList<>();
+        for (ProviderConfigView p : merged.values()) {
+            providers.add(new ProviderConfigView(p.provider(), p.displayName(), p.apiStyle(), p.apiBaseUrl(), p.model(),
+                    p.dimension(), p.enabled(), p.provider().equals(activeProvider), p.hasApiKey(), p.maskedApiKey()));
+        }
         providers.sort(Comparator.comparing(ProviderConfigView::provider));
         return new ScopeSettingsView(defaults.scope(), activeProvider, providers);
     }
 
     // 同一 provider 编码（如 zhipu）可能同时出现在 llm 和 embedding 两个 scope，必须按 scope 精确查找 Key
     private ActiveProviderView toActiveProvider(String scope, ProviderConfigView provider) {
-        String apiKey = null;
-        Optional<ModelProviderConfig> persisted = repository.findByConfigScopeAndProviderCode(normalizeScope(scope), provider.provider());
-        if (persisted.isPresent()) {
-            apiKey = secretCryptoService.decrypt(persisted.get().getApiKeyCiphertext());
-        } else if ("deepseek".equals(provider.provider())) {
-            apiKey = deepSeekApiKey;
-        } else if ("aliyun".equals(provider.provider())) {
-            apiKey = embeddingApiKey;
+        String apiKey;
+        if (hostedOnly && SCOPE_LLM.equals(scope)) {
+            if (!hasValue(hostedChatModel) || !hasValue(hostedChatKey) || !hasValue(hostedChatUrl)) {
+                throw new IllegalStateException("托管聊天需要专用 URL、model 和 API key");
+            }
+            apiKey = hostedChatKey;
+        } else if (hostedOnly) {
+            // Legacy provider metadata is still needed for reindex/rollback, but not its credentials.
+            apiKey = matchesHostedEmbedding(provider.apiBaseUrl(), provider.model(), provider.dimension()) ? hostedEmbeddingKey : null;
+        } else {
+            var persisted = repository.findByConfigScopeAndProviderCode(scope, provider.provider());
+            if (persisted.isPresent()) {
+                if (!ModelEndpoint.sameOrigin(provider.apiBaseUrl(), persisted.get().getApiBaseUrl())) {
+                    throw new IllegalStateException("模型地址已变更，请重新加载配置");
+                }
+                apiKey = secretCryptoService.decrypt(persisted.get().getApiKeyCiphertext());
+            } else if ("deepseek".equals(provider.provider()) && ModelEndpoint.sameOrigin(provider.apiBaseUrl(), deepSeekApiUrl)) {
+                apiKey = deepSeekApiKey;
+            } else if ("aliyun".equals(provider.provider()) && ModelEndpoint.sameOrigin(provider.apiBaseUrl(), embeddingApiUrl)) {
+                apiKey = embeddingApiKey;
+            } else {
+                apiKey = null;
+            }
         }
+        return new ActiveProviderView(provider.provider(), provider.displayName(), provider.apiStyle(),
+                normalizeOpenAiCompatibleBaseUrl(provider.apiBaseUrl()), provider.model(), apiKey, provider.dimension());
+    }
 
-        return new ActiveProviderView(
-                provider.provider(),
-                provider.displayName(),
-                provider.apiStyle(),
-                normalizeOpenAiCompatibleBaseUrl(provider.apiBaseUrl()),
-                provider.model(),
-                apiKey,
-                provider.dimension()
-        );
+    private boolean matchesHostedEmbedding(String url, String model, Integer dims) {
+        return hasValue(hostedEmbeddingUrl) && hasValue(url) && hasValue(hostedEmbeddingModel)
+                && Objects.equals(model, hostedEmbeddingModel) && dims != null && dims > 0
+                && dims.equals(hostedEmbeddingDimension) && Objects.equals(normalizeOpenAiCompatibleBaseUrl(url),
+                normalizeOpenAiCompatibleBaseUrl(hostedEmbeddingUrl));
+    }
+
+    /** Called at dispatch (including explicit reindex targets), not just when resolving the active model. */
+    public void checkEmbeddingTarget(ActiveProviderView provider) {
+        if (hostedOnly && (!matchesHostedEmbedding(provider.apiBaseUrl(), provider.model(), provider.dimension())
+                || !hasValue(hostedEmbeddingKey) || !hostedEmbeddingKey.equals(provider.apiKey()))) {
+            throw new IllegalStateException("托管向量地址、模型、维度或专用凭据未就绪；旧索引须先重建切换");
+        }
     }
 
     private boolean requiresEmbeddingReindex(ProviderConfigView current, ProviderUpsertRequest target) {
@@ -352,7 +432,7 @@ public class ModelProviderConfigService {
         if (!Objects.equals(current.model(), target.model())) {
             return true;
         }
-        return !Objects.equals(current.dimension(), target.dimension());
+        return target.dimension() != null && !Objects.equals(current.dimension(), target.dimension());
     }
 
     private Map<String, ProviderConfigView> toProviderMap(List<ProviderConfigView> providers) {
@@ -375,10 +455,12 @@ public class ModelProviderConfigService {
             throw new CustomException("模型配置不能为空", HttpStatus.BAD_REQUEST);
         }
         String activeProvider = normalizeProvider(request.activeProvider());
+        var seen = new java.util.HashSet<String>();
         boolean activeExists = false;
         boolean activeEnabled = false;
         for (ProviderUpsertRequest provider : request.providers()) {
             String providerCode = normalizeProvider(provider.provider());
+            if (!seen.add(providerCode)) throw new CustomException("provider 配置重复", HttpStatus.BAD_REQUEST);
             if (providerCode.equals(activeProvider)) {
                 activeExists = true;
                 activeEnabled = provider.enabled() == null || provider.enabled();
@@ -455,54 +537,37 @@ public class ModelProviderConfigService {
         if (rawBaseUrl == null) {
             return null;
         }
-        String normalized = rawBaseUrl.trim();
-        while (normalized.endsWith("/")) {
-            normalized = normalized.substring(0, normalized.length() - 1);
+        if (rawBaseUrl.isBlank()) return "";
+        var uri = ModelEndpoint.requireHttp(rawBaseUrl);
+        String path = uri.getRawPath();
+        while (true) {
+            while (path.endsWith("/")) path = path.substring(0, path.length() - 1);
+            String lower = path.toLowerCase(Locale.ROOT);
+            if (lower.endsWith(CHAT_COMPLETIONS_PATH)) path = path.substring(0, path.length() - CHAT_COMPLETIONS_PATH.length());
+            else if (lower.endsWith(EMBEDDINGS_PATH)) path = path.substring(0, path.length() - EMBEDDINGS_PATH.length());
+            else break;
         }
-
-        boolean changed;
-        do {
-            changed = false;
-            String lower = normalized.toLowerCase(Locale.ROOT);
-            if (lower.endsWith(CHAT_COMPLETIONS_PATH)) {
-                normalized = normalized.substring(0, normalized.length() - CHAT_COMPLETIONS_PATH.length());
-                changed = true;
-            } else if (lower.endsWith(EMBEDDINGS_PATH)) {
-                normalized = normalized.substring(0, normalized.length() - EMBEDDINGS_PATH.length());
-                changed = true;
-            }
-            while (normalized.endsWith("/")) {
-                normalized = normalized.substring(0, normalized.length() - 1);
-                changed = true;
-            }
-        } while (changed);
-        return normalized;
+        return uri.getScheme() + "://" + uri.getRawAuthority() + path;
     }
 
-    private String resolveConnectionTestApiKey(String scope, String provider, String rawApiKey) {
-        if (rawApiKey != null && !rawApiKey.isBlank()) {
-            return rawApiKey.trim();
+    private String resolveConnectionTestApiKey(String scope, String provider, ProviderConnectionTestRequest request) {
+        if (hostedOnly) {
+            boolean llm = SCOPE_LLM.equals(scope);
+            boolean matches = llm ? hasValue(hostedChatUrl) && Objects.equals(request.model(), hostedChatModel)
+                    && Objects.equals(normalizeOpenAiCompatibleBaseUrl(request.apiBaseUrl()), normalizeOpenAiCompatibleBaseUrl(hostedChatUrl))
+                    : matchesHostedEmbedding(request.apiBaseUrl(), request.model(), request.dimension());
+            String key = llm ? hostedChatKey : hostedEmbeddingKey;
+            if (!matches || !hasValue(key)) throw new IllegalStateException("托管连接测试仅允许已配置的端点、模型和凭据");
+            return key;
         }
-        if (provider == null) {
-            return null;
+        if (hasValue(request.apiKey())) return request.apiKey().trim();
+        if (provider == null) return null;
+        var config = resolveProvider(scope, provider, currentSettings);
+        if (!config.hasApiKey()) return null;
+        if (!ModelEndpoint.sameOrigin(request.apiBaseUrl(), config.apiBaseUrl())) {
+            throw new IllegalArgumentException("跨来源连接测试必须提供新凭据");
         }
-
-        ProviderConfigView config = resolveProvider(scope, provider, currentSettings);
-        if (!config.hasApiKey()) {
-            return null;
-        }
-
-        Optional<ModelProviderConfig> persisted = repository.findByConfigScopeAndProviderCode(scope, provider);
-        if (persisted.isPresent()) {
-            return secretCryptoService.decrypt(persisted.get().getApiKeyCiphertext());
-        }
-        if ("deepseek".equals(provider)) {
-            return deepSeekApiKey;
-        }
-        if ("aliyun".equals(provider)) {
-            return embeddingApiKey;
-        }
-        return null;
+        return toActiveProvider(scope, config).apiKey();
     }
 
     private String formatConnectionFailure(String provider, Exception exception) {
@@ -548,6 +613,7 @@ public class ModelProviderConfigService {
     }
 
     private String resolveCiphertext(String scope, String rawApiKey, ProviderConfigView fallback) {
+        if (hostedOnly && HOSTED.equals(fallback.provider())) return null;
         if (rawApiKey != null && !rawApiKey.isBlank()) {
             return secretCryptoService.encrypt(rawApiKey.trim());
         }

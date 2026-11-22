@@ -11,6 +11,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -65,6 +66,30 @@ class RerankClientTest {
                 new ModelProviderConfigService.ActiveProviderView("zhipu", "智谱", "openai-compatible", "https://x", "embedding-3", "k", 2048));
 
         assertThrows(IllegalStateException.class, () -> client.rerank("q", List.of("doc")));
+    }
+
+    @Test
+    void dashScopeNeverBorrowsAKeyIssuedForAnotherOrigin() {
+        when(providerConfig.getActiveProvider("embedding")).thenReturn(new ModelProviderConfigService.ActiveProviderView(
+                "aliyun", "fixture", "openai-compatible", "http://127.0.0.1/v1", "fixture", "fixture-key", 2));
+        // Resolve only: a regression must never send a real request in this test.
+        assertNull(client.resolveApiKey());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"http://dashscope.aliyuncs.com/rank", "https://dashscope.aliyuncs.com:444/rank",
+            "https://dashscope.aliyuncs.com.invalid/rank"})
+    void dashScopeNeverBorrowsForADifferentDestination(String url) {
+        properties.getRerank().setUrl(url);
+        assertNull(client.resolveApiKey());
+        org.mockito.Mockito.verifyNoInteractions(providerConfig);
+    }
+
+    @Test
+    void flatWithoutItsOwnKeyNeverReadsEmbeddingSecrets() {
+        properties.getRerank().setProtocol("flat");
+        assertThrows(IllegalStateException.class, () -> client.rerank("q", List.of("doc")));
+        org.mockito.Mockito.verifyNoInteractions(providerConfig);
     }
 
     @Test

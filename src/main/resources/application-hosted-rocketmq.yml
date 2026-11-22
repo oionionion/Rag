@@ -1,0 +1,64 @@
+# Explicit cutover only: add hosted-rocketmq LAST. Configure only approved internal HTTP(S) destinations.
+spring:
+  autoconfigure:
+    exclude: org.springframework.boot.autoconfigure.kafka.KafkaAutoConfiguration
+file:
+  processing:
+    transport: rocketmq
+    rocketmq:
+      nameserver: ${DOCMIND_ROCKETMQ_NAMESERVER:127.0.0.1:9876}
+      topic: ${DOCMIND_ROCKETMQ_TOPIC:DocMindFileTasks}
+      group: ${DOCMIND_ROCKETMQ_GROUP:DocMindFileWorkers}
+  parsing:
+    pdf:
+      engine: hosted-api
+    liteparse:
+      ocr-enabled: false
+aliyun:
+  ocr:
+    enabled: false
+docmind:
+  models:
+    hosted-only: true
+    chat:
+      url: ${DOCMIND_CHAT_URL:} # compatible base URL or complete /chat/completions endpoint
+      model: ${DOCMIND_CHAT_MODEL:} # exact served model ID, including tool_calls support for Agent
+      api-key: ${DOCMIND_CHAT_API_KEY:}
+    # A staged provider named hosted. Do not change the live vector space just by enabling this profile.
+    embedding:
+      url: ${DOCMIND_EMBEDDING_URL:} # compatible base URL or complete /embeddings endpoint
+      model: ${DOCMIND_EMBEDDING_MODEL:BAAI/bge-m3}
+      dimension: ${DOCMIND_EMBEDDING_DIMENSION:1024}
+      api-key: ${DOCMIND_EMBEDDING_API_KEY:}
+  ocr:
+    url: ${DOCMIND_OCR_URL:}
+    api-key: ${DOCMIND_OCR_API_KEY:}
+    model: ${DOCMIND_OCR_MODEL:PaddleOCR-VL-1.5}
+    max-pages: ${DOCMIND_OCR_MAX_PAGES:100}
+    all-pages: ${DOCMIND_OCR_ALL_PAGES:false}
+knowledge:
+  bootstrap:
+    enabled: false # never ingest the bundled sample at startup
+  contextual-retrieval:
+    enabled: false
+model-call:
+  failover:
+    llm-enabled: false
+ai:
+  citation-verification:
+    enabled: false
+embedding:
+  api:
+    # Empty: omit dimensions for BGE-M3; send for resizable models. Override for deployment-specific aliases.
+    send-dimensions: ${DOCMIND_EMBEDDING_SEND_DIMENSIONS:}
+search:
+  query-rewrite:
+    enabled: false
+  hybrid:
+    rerank:
+      enabled: ${DOCMIND_RERANK_ENABLED:false}
+      protocol: ${DOCMIND_RERANK_PROTOCOL:flat}
+      url: ${DOCMIND_RERANK_URL:} # complete rerank endpoint, not the compatible base
+      model: ${DOCMIND_RERANK_MODEL:BAAI/bge-reranker-v2-m3}
+      api-key: ${DOCMIND_RERANK_API_KEY:}
+      reuse-dashscope-embedding-key: false

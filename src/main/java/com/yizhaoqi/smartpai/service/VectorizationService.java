@@ -45,6 +45,29 @@ public class VectorizationService {
     @Autowired
     private FileUploadRepository fileUploadRepository;
 
+    @Autowired
+    private com.yizhaoqi.smartpai.service.index.KnowledgeIndexManager indexManager;
+
+    @Value("${docmind.models.hosted-only:false}")
+    private boolean hostedOnly;
+
+    /** Before destructive reprocessing: the model, credential and live ES vector space must agree. */
+    public void checkHostedWriteTarget() {
+        if (!hostedOnly) return;
+        var provider = modelProviderConfigService.getActiveProvider(ModelProviderConfigService.SCOPE_EMBEDDING);
+        modelProviderConfigService.checkEmbeddingTarget(provider);
+        try {
+            String index = indexManager.currentAliasTarget().orElseThrow(() ->
+                    new IllegalStateException("旧索引须先重建；尚未切换到版本别名"));
+            if (!EmbeddingClient.modelVersionOf(provider).equals(indexManager.readMeta(index).get(
+                    com.yizhaoqi.smartpai.service.index.KnowledgeIndexManager.META_MODEL_VERSION))
+                    || !java.util.Objects.equals(provider.dimension(), indexManager.readVectorDims(index))) {
+                throw new IllegalStateException("活动索引与托管向量模型不匹配，未清理已有数据");
+            }
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("无法确认当前索引的向量版本，未清理已有数据", e);
+        }
+    }
     // 每批分块数：分页读分块 → 调 embedding → 立即写 ES，整份文件的向量不在内存里攒着
     @Value("${embedding.api.batch-size:10}")
     private int batchSize = 10;

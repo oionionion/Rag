@@ -48,6 +48,15 @@ class FileProcessingConsumerIdempotencyTest {
     }
 
     @Test
+    void incompatibleHostedEmbeddingCannotClearEarlierSearchEvidence() {
+        when(leaseService.claim(any())).thenReturn(Optional.of(lease));
+        doThrow(new IllegalStateException("index and configured model disagree"))
+                .when(vectorizationService).checkHostedWriteTarget();
+        assertThrows(RuntimeException.class, () -> consumer.processTask(task()));
+        verifyNoInteractions(documentService, parseService);
+        verify(leaseService).fail(eq(lease), any());
+    }
+    @Test
     void duplicateDeliveryOfCompletedFileIsSkippedWithoutParsing() {
         when(leaseService.claim(any())).thenReturn(Optional.empty());
 

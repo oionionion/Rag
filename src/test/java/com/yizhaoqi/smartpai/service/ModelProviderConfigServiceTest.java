@@ -175,6 +175,9 @@ class ModelProviderConfigServiceTest {
 
         try {
             int port = server.getAddress().getPort();
+            // An existing credential is reusable only against its configured origin.
+            ReflectionTestUtils.setField(service, "deepSeekApiUrl", "http://127.0.0.1:" + port + "/v1");
+            service.reloadSettings();
             ModelProviderConfigService.ConnectivityTestView result = service.testConnection(
                     ModelProviderConfigService.SCOPE_LLM,
                     new ModelProviderConfigService.ProviderConnectionTestRequest(

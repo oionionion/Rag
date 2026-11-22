@@ -20,7 +20,6 @@ import reactor.core.publisher.Mono;
 import jakarta.annotation.PostConstruct;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -35,6 +34,9 @@ public class EmbeddingClient {
 
     @Value("${embedding.api.batch-size:100}")
     private int batchSize;
+
+    @Value("${embedding.api.send-dimensions:#{null}}")
+    private Boolean sendDimensions;
 
     private static final Logger logger = LoggerFactory.getLogger(EmbeddingClient.class);
     private final ObjectMapper objectMapper;
@@ -69,7 +71,7 @@ public class EmbeddingClient {
     }
 
     /**
-     * 调用通义千问 API 生成向量
+     * 调用已选择的 OpenAI 兼容 embedding API 生成向量
      * @param texts 输入文本列表
      * @return 对应的向量列表
      */
@@ -99,6 +101,7 @@ public class EmbeddingClient {
                                                   UsageType usageType,
                                                   ModelProviderConfigService.ActiveProviderView provider) {
         try {
+            modelProviderConfigService.checkEmbeddingTarget(provider);
             String normalizedRequesterId = requesterId == null || requesterId.isBlank() ? "unknown" : requesterId;
             logger.info("开始生成向量，文本数量: {}", texts.size());
 
@@ -113,7 +116,7 @@ public class EmbeddingClient {
                 logger.debug("调用向量 API, 批次: {}-{} (size={})", start, end - 1, sub.size());
                 try {
                     String response = callApi(sub, provider, usageType);
-                    EmbeddingApiResponse parsedResponse = parseEmbeddingResponse(response, sub);
+                    EmbeddingApiResponse parsedResponse = parseEmbeddingResponse(response, sub, provider.dimension());
                     usageQuotaService.settleReservation(reservation, parsedResponse.totalTokens());
                     all.addAll(parsedResponse.vectors());
                     totalTokens += parsedResponse.totalTokens();
@@ -125,15 +128,9 @@ public class EmbeddingClient {
             logger.info("成功生成向量，总数量: {}", all.size());
             return new EmbeddingUsageResult(all, totalTokens, modelVersionOf(provider));
         } catch (WebClientResponseException e) {
-            // 提供详细的API响应错误信息
-            logger.error("API调用失败 - 状态码: {}, 响应: {}, 请求头: {}",
-                    e.getStatusCode().value(),
-                    e.getResponseBodyAsString(),
-                    e.getHeaders());
-            throw new RuntimeException(String.format(
-                    "向量生成失败 - API错误: HTTP %d - %s",
-                    e.getStatusCode().value(),
-                    e.getResponseBodyAsString()), e);
+            // 不记录供应商回显的请求头、正文或原始材料。
+            logger.error("向量 API 调用失败: HTTP {}", e.getStatusCode().value());
+            throw new IllegalStateException("向量生成失败: HTTP " + e.getStatusCode().value());
         } catch (Exception e) {
             logger.error("调用向量化 API 失败: {} - 类型: {}",
                     e.getMessage(),
@@ -147,17 +144,9 @@ public class EmbeddingClient {
      * 429/503 带 Retry-After 时按服务端要求等待。embedding 不切换供应商，不同模型的向量不能混用
      */
     private String callApi(List<String> batch, ModelProviderConfigService.ActiveProviderView provider, UsageType usageType) {
-        Map<String, Object> requestBody = new HashMap<>();
-        requestBody.put("model", provider.model());
-        requestBody.put("input", batch);
-        if (provider.dimension() != null) {
-            requestBody.put("dimension", provider.dimension());
-        }
-        requestBody.put("encoding_format", "float");
-
-        logger.debug("发送嵌入请求 - Provider: {}, 模型: {}, 维度: {}, 批次大小: {}, 文本预览: {}",
-                provider.provider(), provider.model(), provider.dimension(), batch.size(),
-                batch.isEmpty() ? "空" : batch.get(0).substring(0, Math.min(50, batch.get(0).length())) + "...");
+        Map<String, Object> requestBody = EmbeddingProtocol.request(provider.model(), batch, provider.dimension(), sendDimensions);
+        logger.debug("发送嵌入请求: provider={}, model={}, dimensions={}, batchSize={}",
+                provider.provider(), provider.model(), provider.dimension(), batch.size());
 
         // 查询向量是在线问答链路，上传向量化是后台任务，QPS 紧张时让位
         ModelCallPriority priority = usageType == UsageType.QUERY ? ModelCallPriority.ONLINE : ModelCallPriority.BACKGROUND;
@@ -179,25 +168,14 @@ public class EmbeddingClient {
         return RequestDeadline.remaining().map(call::block).orElseGet(call::block);
     }
 
-    private EmbeddingApiResponse parseEmbeddingResponse(String response, List<String> inputTexts) throws Exception {
-        JsonNode jsonNode = objectMapper.readTree(response);
-        JsonNode data = jsonNode.get("data");  // 兼容模式下使用data字段
-        if (data == null || !data.isArray()) {
-            throw new RuntimeException("API 响应格式错误: data 字段不存在或不是数组");
+    private EmbeddingApiResponse parseEmbeddingResponse(String response, List<String> inputTexts, Integer dimension) throws Exception {
+        JsonNode jsonNode;
+        try {
+            jsonNode = objectMapper.readTree(response);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException invalidJson) {
+            throw new IllegalArgumentException("Embedding 响应不是有效的 JSON");
         }
-        
-        List<float[]> vectors = new ArrayList<>();
-        for (JsonNode item : data) {
-            JsonNode embedding = item.get("embedding");
-            if (embedding != null && embedding.isArray()) {
-                float[] vector = new float[embedding.size()];
-                for (int i = 0; i < embedding.size(); i++) {
-                    vector[i] = (float) embedding.get(i).asDouble();
-                }
-                vectors.add(vector);
-            }
-        }
-
+        List<float[]> vectors = EmbeddingProtocol.vectors(jsonNode, inputTexts.size(), dimension);
         JsonNode usage = jsonNode.path("usage");
         int totalTokens = usage.path("total_tokens").asInt(usage.path("input_tokens").asInt(0));
         return new EmbeddingApiResponse(vectors, totalTokens > 0 ? totalTokens : usageQuotaService.estimateEmbeddingTokens(inputTexts));

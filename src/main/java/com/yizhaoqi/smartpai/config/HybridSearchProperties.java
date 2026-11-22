@@ -60,11 +60,13 @@ public class HybridSearchProperties {
     public static class Rerank {
         /** 关闭后按 RRF 顺序直接截取 topK（不做阈值截断） */
         private boolean enabled = true;
-        /** 百炼 / DashScope 文本排序接口 */
+        /** 完整 rerank 端点。flat 发送顶层 query/documents/top_n，dashscope 使用 input/parameters。 */
         private String url = "https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank";
         private String model = "gte-rerank-v2";
-        /** 为空时复用激活的阿里云 embedding provider 的 API Key */
+        private String protocol = "dashscope";
+        /** flat 必须单独配置；仅官方 HTTPS 同源的 DashScope 调用允许复用官方 embedding 凭据。 */
         private String apiKey = "";
+        private boolean reuseDashscopeEmbeddingKey = true;
         /** 只对 RRF 融合后的前 N 条候选做精排 */
         private int maxCandidates = 50;
         /** rerank 相关性分数低于该阈值的候选直接丢弃 */
